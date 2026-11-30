@@ -791,7 +791,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         const sharedSnapshot = await snapshotGeneration(recipeSnapshot, configSnapshot, finalPrompt)
         controller.signal.throwIfAborted()
         // 预检只做一次：原来每个任务都独立请求 /system_stats + /object_info（每任务约 11 个请求），
-        // 32 张并发 = ~350 个请求打爆 bridge/frp，导致 /comfy 超时、只出前 9 张。
+        // 32 张并发 = ~350 个请求打爆 bridge，导致 /comfy 超时、只出前 9 张。
         let sharedPreflight: ComfyPreflight | undefined
         if (configSnapshot.activeProvider === 'comfyui') {
           const pCfg = configSnapshot.providers.comfyui
@@ -801,7 +801,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           })
           controller.signal.throwIfAborted()
         }
-        // 分批并发：每批最多 8 个，避免 32 个任务同时跟踪把 bridge/frp 与 ComfyUI 打爆
+        // 分批并发：每批最多 8 个，避免 32 个任务同时跟踪把 bridge 与 ComfyUI 打爆
         // （之前 32 全并发导致 /comfy 超时，只完成前 9 张）。
         const BATCH_SIZE = 8
         let done = 0

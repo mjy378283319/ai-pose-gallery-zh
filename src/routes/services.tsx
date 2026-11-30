@@ -14,7 +14,6 @@ type SvcState = 'on' | 'off' | 'ext' | 'paused' | 'unknown'
 interface SvcStatus {
   comfyui: { state: SvcState; port: boolean; detail: unknown }
   bridge: { state: SvcState; remote: boolean }
-  frpc: { state: SvcState }
 }
 interface LogLine { t: string; lvl: string; msg: string }
 
@@ -142,7 +141,7 @@ function ServicesPage() {
     <div className="space-y-4">
       <PageHeader
         title="服务控制台"
-        description="切换生图引擎（本机 A3000m / B 房 4060），并一处开关 B 房电脑的 ComfyUI / 桥接转发 / frpc 隧道。"
+        description="切换生图引擎（本机 A3000m / B 房 4060），并一处开关 B 房电脑的 ComfyUI / 桥接转发。"
         actions={<Button size="sm" variant="outline" onClick={() => void refresh()}><RefreshCwIcon className="size-3.5" />刷新</Button>}
       />
 
@@ -167,7 +166,7 @@ function ServicesPage() {
               )}
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              切到本机走 NAS 显卡（需 ComfyUI 容器已启动）；切回 B 房走桥接/frp。切换立即生效，不用重启应用。
+              切到本机走 NAS 显卡（需 ComfyUI 容器已启动）；切回 B 房走桥接。切换立即生效，不用重启应用。
             </p>
           </div>
           <div className="flex gap-1.5">
@@ -191,7 +190,7 @@ function ServicesPage() {
         </div>
         {comfyTarget && (
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-0.5 border-t pt-2 font-mono text-[10px] text-muted-foreground">
-            <span>remote → {comfyTarget.remote}</span>
+            <span>remote → {comfyTarget.remote || 'bridge'}</span>
             <span>local → {comfyTarget.local}</span>
             <span>bridge {comfyTarget.bridge ? '已启用' : '未启用'}</span>
           </div>
@@ -224,14 +223,6 @@ function ServicesPage() {
             busy={busy !== null}
             onStart={() => void run('agent_resume', '恢复桥接')}
             onStop={() => void run('agent_pause', '暂停桥接')}
-          />
-          <ServiceRow
-            title="frpc 隧道（备用）"
-            desc="frp 备用通道，与桥接并存。日常用桥接即可，frpc 保持关闭更省事也更安全。"
-            state={status.frpc?.state || 'unknown'}
-            busy={busy !== null}
-            onStart={() => void run('frpc_start', '开启 frpc')}
-            onStop={() => void run('frpc_stop', '关闭 frpc')}
           />
         </div>
       )}

@@ -11,8 +11,9 @@
  *
  * 环境变量：
  *   PORT                    监听端口，默认 8080
- *   COMFYUI_URL             ComfyUI 上游，默认 http://127.0.0.1:8188
+ *   COMFYUI_URL             可选：远端 ComfyUI 直连地址（留空=仅走 bridge）
  *                          支持内嵌凭据 http://user:pass@host:port
+ *   BRIDGE_TOKEN            B 房 bridge 共享密钥；非空即启用桥接（推荐）
  *   COMFY_BASE_URL          注入浏览器的 ComfyUI Base URL，默认 /comfy
  *   PROXY_ALLOWED_ORIGINS  /api/proxy 额外放行域名，逗号/分号/空白分隔
  *   USERDATA_DIR            用户素材挂载目录，默认 /app/userdata
@@ -34,14 +35,16 @@ const MAX_PROXY_BODY = 10 * 1024 * 1024
 const USER_IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif'])
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
-const upstream = new URL(process.env.COMFYUI_URL || 'http://127.0.0.1:8188')
+const upstreamRaw = (process.env.COMFYUI_URL || '').trim()
+const remoteDirectEnabled = upstreamRaw.length > 0
+const upstream = new URL(upstreamRaw || 'http://127.0.0.1:8188')
 const upstreamAuth = upstream.username
   ? 'Basic ' + Buffer.from(`${decodeURIComponent(upstream.username)}:${decodeURIComponent(upstream.password)}`).toString('base64')
   : ''
 const upstreamOrigin = upstream.origin
 const upstreamHttp = upstream.protocol === 'https:' ? https : http
 
-/* ── ComfyUI 源切换：remote=B房(现有 bridge/frp)，local=本机 NAS(新卡 GPU 直通) ──
+/* ── ComfyUI 源切换：remote=B房(bridge)，local=本机 NAS(新卡 GPU 直通) ──
    默认 remote：卡未到/驱动未装时应用行为完全不变。
    切换写 USERDATA_DIR/comfy-target.json 持久化，容器重建后仍保持。 */
 const makeComfyCfg = (rawUrl) => {
@@ -137,7 +140,7 @@ function handleAuthApi(req, res, p, url) {
   return false
 }
 
-/* ── HTTP 轮询桥接（方案：B 房 agent 主动出站拉取任务，无需 frp 隧道）──
+/* ── HTTP 轮询桥接（B 房 agent 主动出站拉取任务）──
  * 启用条件：BRIDGE_TOKEN 非空。agent 用它鉴权；前端 /comfy/* 请求被转成
  * 桥接任务，agent 轮询拿走→在本地调 127.0.0.1:8188→回传结果。
  * 任务只在内存，短时存在；agent 离线时请求会超时返回 503。
@@ -217,7 +220,7 @@ async function handleBridgeCommand(req, res, url) {
   let payload
   try { payload = JSON.parse(raw.toString('utf8')) } catch { return json(res, 400, 'invalid json') }
   const action = String(payload.action || '')
-  const allowed = new Set(['status', 'comfy_start', 'comfy_stop', 'comfy_restart', 'agent_pause', 'agent_resume', 'frpc_start', 'frpc_stop', 'logs'])
+  const allowed = new Set(['status', 'comfy_start', 'comfy_stop', 'comfy_restart', 'agent_pause', 'agent_resume', 'logs'])
   if (!allowed.has(action)) return sendJson(res, 400, { ok: false, error: 'unknown action' })
   const id = `c${Date.now().toString(36)}${(bridgeSeq++).toString(36)}`
   bridgeTasks.set(id, {
@@ -1054,7 +1057,7 @@ const server = http.createServer((req, res) => {
   const p = url.pathname
   if (p === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-    res.end(JSON.stringify({ ok: true, comfyui: upstreamOrigin, comfyTarget, comfyLocal: localComfy.origin, comfyBaseUrl: COMFY_BASE_URL, userdata: USERDATA_DIR, version: process.env.APP_VERSION || 'dev' }))
+    res.end(JSON.stringify({ ok: true, comfyui: remoteDirectEnabled ? upstreamOrigin : '', comfyTarget, comfyLocal: localComfy.origin, comfyBaseUrl: COMFY_BASE_URL, userdata: USERDATA_DIR, version: process.env.APP_VERSION || 'dev' }))
     return
   }
   // 登录接口本身必须匿名可达
@@ -1079,7 +1082,7 @@ const server = http.createServer((req, res) => {
     if (req.method === 'GET') {
       return sendJson(res, 200, {
         target: comfyTarget,
-        remote: remoteComfy.origin,
+        remote: remoteDirectEnabled ? remoteComfy.origin : '',
         local: localComfy.origin,
         bridge: BRIDGE_ENABLED,
       })
@@ -1089,9 +1092,10 @@ const server = http.createServer((req, res) => {
   }
   if (p === '/comfy' || p.startsWith('/comfy/')) {
     const rest = p.replace(/^\/comfy/, '') || '/'
-    // local=本机新卡直连（GPU 直通容器）；remote=B房：Bridge 优先，其次 frp/upstream
+    // local=本机新卡直连（GPU 直通容器）；remote=B房：优先 bridge，其次可选直连地址
     if (comfyTarget === 'local') return void handleComfyHttp(req, res, `${rest}${url.search}`, localComfy)
     if (BRIDGE_ENABLED) return void handleBridgeComfy(req, res, `${rest}${url.search}`)
+    if (!remoteDirectEnabled) return json(res, 503, 'B 房桥接未启用，且未配置远端直连地址。请在桌面控制台启动桥接，或切换到本机 A3000m')
     return void handleComfyHttp(req, res, `${rest}${url.search}`, remoteComfy)
   }
   if (p === '/userdata/list') {
@@ -1141,12 +1145,16 @@ server.on('upgrade', (req, clientSocket, head) => {
   }
   if (!isAuthed(req)) { clientSocket.destroy(); return }
   const rest = p.replace(/^\/comfy/, '') || '/'
-  handleComfyUpgrade(req, clientSocket, head, `${rest}${url.search}`, currentComfy())
+  const targetPath = `${rest}${url.search}`
+  if (comfyTarget === 'local') return void handleComfyUpgrade(req, clientSocket, head, targetPath, localComfy)
+  // bridge 只转发 HTTP；WS 不可用，前端会自动降级为 HTTP 轮询
+  if (BRIDGE_ENABLED || !remoteDirectEnabled) { clientSocket.destroy(); return }
+  return void handleComfyUpgrade(req, clientSocket, head, targetPath, remoteComfy)
 })
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[pose-atlas] listening on :${PORT}`)
-  console.log(`[pose-atlas] ComfyUI target = ${comfyTarget} (remote=${upstreamOrigin}, local=${localComfy.origin})`)
+  console.log(`[pose-atlas] ComfyUI target = ${comfyTarget} (remote=${remoteDirectEnabled ? upstreamOrigin : 'bridge-only'}, local=${localComfy.origin})`)
   console.log(`[pose-atlas] browser ComfyUI base = ${COMFY_BASE_URL}`)
   console.log(`[pose-atlas] userdata dir = ${USERDATA_DIR}`)
 })

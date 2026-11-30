@@ -9,9 +9,11 @@ services:
       - "${HOST_PORT:-8198}:8080"
     environment:
       PORT: "8080"
-      # B 房 ComfyUI，经 A 房 frps 隧道；18189 = INT8 主用，18188 = 备用
-      COMFYUI_URL: "${COMFYUI_URL:-http://host.docker.internal:18189}"
-      # 浏览器侧统一走同源 /comfy，由容器内 server.mjs 反代到 COMFYUI_URL
+      # 远端直连地址（可选）；B 房 4060 走 bridge，留空即可
+      COMFYUI_URL: "${COMFYUI_URL:-}"
+      # B 房 bridge 共享密钥；非空即启用桥接
+      BRIDGE_TOKEN: "${BRIDGE_TOKEN:-}"
+      # 浏览器侧统一走同源 /comfy，由容器内 server.mjs 转发
       COMFY_BASE_URL: "${COMFY_BASE_URL:-/comfy}"
       PROXY_ALLOWED_ORIGINS: "${PROXY_ALLOWED_ORIGINS:-}"
       # 公网登录密码；留空不启用。改密码后旧登录态自动失效。
