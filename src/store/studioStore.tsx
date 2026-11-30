@@ -56,7 +56,7 @@ const TASK_KEY = 'pose_atlas_active_task_v1'
 type ActiveTask = { task?: ComfyTaskHandle; prompt: string; summary: string; unknown?: boolean; snapshot?: GenerationSnapshot }
 const SAFE_MODE_KEY = 'pose_atlas_safe_mode_v1'
 
-const COMFY_CONFIG_VERSION = 10
+const COMFY_CONFIG_VERSION = 11
 
 const shouldEnableProxyByDefault = (provider?: ImageProviderId) =>
   provider === 'qwen' || provider === 'doubao'
@@ -181,6 +181,13 @@ function migrateComfy(
   if (storedVer < 10) {
     // v10：新增「人脸矫正」预设（⑥）。仅当缓存里还是旧预设 ID 时迁回默认，
     // 不覆盖用户当前选择（含 custom）。
+    if (!isCustom && !(params.workflowPreset in COMFYUI_WORKFLOW_TEMPLATES)) {
+      nextParams.workflowPreset = DEFAULT_COMFY_PRESET
+      nextParams.workflowJson = JSON.stringify(COMFYUI_WORKFLOW_TEMPLATES[DEFAULT_COMFY_PRESET].workflow, null, 2)
+    }
+  }
+  if (storedVer < 11) {
+    // v11：新增「局部换装」预设（⑦）。同 v10，不覆盖用户当前选择。
     if (!isCustom && !(params.workflowPreset in COMFYUI_WORKFLOW_TEMPLATES)) {
       nextParams.workflowPreset = DEFAULT_COMFY_PRESET
       nextParams.workflowJson = JSON.stringify(COMFYUI_WORKFLOW_TEMPLATES[DEFAULT_COMFY_PRESET].workflow, null, 2)

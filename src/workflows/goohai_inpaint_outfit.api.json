@@ -1,0 +1,187 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "z_image_turbo_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Z-Image-Turbo INT8 主模型"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen_3_4b_fp8_mixed.safetensors",
+      "type": "lumina2",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "Qwen3-4B 文本编码器"
+    }
+  },
+  "8": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "ae.safetensors"
+    },
+    "_meta": {
+      "title": "VAE"
+    }
+  },
+  "6": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": ["1", 0],
+      "shift": 3.0
+    },
+    "_meta": {
+      "title": "AuraFlow shift 3.0"
+    }
+  },
+  "10": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "portrait_placeholder.png"
+    },
+    "_meta": {
+      "title": "人像底稿 · 由合成台人像槽位上传"
+    }
+  },
+  "11": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "mask_placeholder.png"
+    },
+    "_meta": {
+      "title": "衣服遮罩（黑白图：白=要换的衣服区域）· 高级参数里上传",
+      "studio": {
+        "imageRole": "inpaint_mask"
+      }
+    }
+  },
+  "40": {
+    "class_type": "ResizeAndPadImage",
+    "inputs": {
+      "image": ["10", 0],
+      "target_width": 832,
+      "target_height": 1216,
+      "padding_color": "black",
+      "interpolation": "lanczos"
+    },
+    "_meta": {
+      "title": "人像缩放到 832x1216"
+    }
+  },
+  "41": {
+    "class_type": "ResizeAndPadImage",
+    "inputs": {
+      "image": ["11", 0],
+      "target_width": 832,
+      "target_height": 1216,
+      "padding_color": "black",
+      "interpolation": "lanczos"
+    },
+    "_meta": {
+      "title": "遮罩缩放到与人像同尺寸（必须一致）"
+    }
+  },
+  "42": {
+    "class_type": "ImageToMask",
+    "inputs": {
+      "image": ["41", 0],
+      "channel": "red"
+    },
+    "_meta": {
+      "title": "遮罩图转 MASK（取红色通道，白=重绘）"
+    }
+  },
+  "50": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": ["40", 0],
+      "vae": ["8", 0]
+    },
+    "_meta": {
+      "title": "人像编码为 latent"
+    }
+  },
+  "51": {
+    "class_type": "SetLatentNoiseMask",
+    "inputs": {
+      "samples": ["50", 0],
+      "mask": ["42", 0]
+    },
+    "_meta": {
+      "title": "局部重绘：只重绘遮罩白色区域"
+    }
+  },
+  "3": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "一位穿着新服装的人物照片，只重绘衣服区域",
+      "clip": ["2", 0]
+    },
+    "_meta": {
+      "title": "正向提示词（由合成台注入，写新衣服样式）"
+    }
+  },
+  "4": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "",
+      "clip": ["2", 0]
+    },
+    "_meta": {
+      "title": "Negative（CFG=1 蒸馏模型不生效）"
+    }
+  },
+  "30": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["6", 0],
+      "seed": 729703840979498,
+      "steps": 8,
+      "cfg": 1.0,
+      "sampler_name": "res_multistep",
+      "scheduler": "simple",
+      "denoise": 1.0,
+      "positive": ["3", 0],
+      "negative": ["4", 0],
+      "latent_image": ["51", 0]
+    },
+    "_meta": {
+      "title": "KSampler 8步/CFG1/denoise1（局部重绘区域）"
+    }
+  },
+  "7": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["30", 0],
+      "vae": ["8", 0]
+    },
+    "_meta": {
+      "title": "VAE 解码"
+    }
+  },
+  "31": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": ["7", 0],
+      "filename_prefix": "inpaint-outfit"
+    },
+    "_meta": {
+      "title": "保存换装结果（PNG）"
+    }
+  },
+  "32": {
+    "class_type": "SaveImageJPG_GH",
+    "inputs": {
+      "图像": ["7", 0],
+      "文件名前缀": "inpaint-outfit"
+    },
+    "_meta": {
+      "title": "保存换装结果（JPG · 孤海节点）"
+    }
+  }
+}

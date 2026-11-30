@@ -8,6 +8,7 @@ import zImageUpscaleFdWorkflow from '@/workflows/z_image_upscale_facedetailer.ap
 import zImageInt8Img2ImgWorkflow from '@/workflows/z_image_int8_img2img.api.json'
 import zImageInt8T2IWorkflow from '@/workflows/z_image_int8_t2i.api.json'
 import goohaiFaceCorrectWorkflow from '@/workflows/goohai_face_correct.api.json'
+import goohaiInpaintOutfitWorkflow from '@/workflows/goohai_inpaint_outfit.api.json'
 
 export interface ProviderModelOption {
   value: string
@@ -483,7 +484,7 @@ function extractUniversalImage(json: any): string | null {
 type ComfyNode = { class_type: string; inputs: Record<string, any>; _meta?: { title?: string; studio?: { imageRole?: string } } }
 type ComfyWorkflow = Record<string, ComfyNode>
 
-export type ComfyPresetId = 'zimage_int8_t2i' | 'zimage_int8_img2img' | 'qwen21_2img' | 'qwen21_3img' | 'zimage_upscale_fd' | 'goohai_face_correct'
+export type ComfyPresetId = 'zimage_int8_t2i' | 'zimage_int8_img2img' | 'qwen21_2img' | 'qwen21_3img' | 'zimage_upscale_fd' | 'goohai_face_correct' | 'goohai_inpaint_outfit'
 
 export interface ComfyNodeMappings {
   promptNodeId: string
@@ -562,6 +563,12 @@ export const COMFYUI_WORKFLOW_TEMPLATES: Record<
     label: '⑥ 人脸矫正（孤海工具箱 · 上传图→矫正→保存 JPG/PNG）',
     workflow: goohaiFaceCorrectWorkflow as ComfyWorkflow,
     defaults: { promptNodeId: 'none', portraitNodeId: '10', costumeNodeId: 'none', poseNodeId: 'none', stitchedNodeId: 'none' },
+  },
+  goohai_inpaint_outfit: {
+    label: '⑦ 局部换装（遮罩重绘 · 人像+遮罩→只换衣服）',
+    workflow: goohaiInpaintOutfitWorkflow as ComfyWorkflow,
+    // portraitNodeId=10 人像底稿（主槽位上传）；节点11=遮罩图，在「高级参数→参考图」里上传黑白图（白=要换的衣服）
+    defaults: { promptNodeId: '3', portraitNodeId: '10', costumeNodeId: 'none', poseNodeId: 'none', stitchedNodeId: 'none' },
   },
 }
 
