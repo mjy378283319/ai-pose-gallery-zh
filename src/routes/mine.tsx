@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { CheckIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderOpenIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, SparklesIcon, Trash2Icon, XIcon } from 'lucide-react'
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClockIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderOpenIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, SparklesIcon, Trash2Icon, XIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -25,6 +25,8 @@ interface MineItem {
   size: number
   mtime: string
 }
+
+type SortOrder = 'desc' | 'asc'
 
 function formatSize(bytes: number) {
   if (!bytes) return '—'
@@ -68,6 +70,7 @@ function MinePage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
+  const [sortOrder, setSortOrder] = useState<SortOrder>(() => localStorage.getItem('mine-sort-order') === 'asc' ? 'asc' : 'desc')
   const [showImages, setShowImages] = useState(() => localStorage.getItem('mine-show-images') !== '0')
   const [added, setAdded] = useState<Set<string>>(new Set())
   const [edit, setEdit] = useState<EditState | null>(null)
@@ -98,9 +101,20 @@ function MinePage() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return items
-    return items.filter((i) => `${i.name} ${i.label || ''} ${i.caption}`.toLowerCase().includes(q))
-  }, [items, query])
+    const matched = q ? items.filter((i) => `${i.name} ${i.label || ''} ${i.caption}`.toLowerCase().includes(q)) : items
+    return [...matched].sort((a, b) => {
+      const ta = Date.parse(a.mtime) || 0
+      const tb = Date.parse(b.mtime) || 0
+      const diff = sortOrder === 'desc' ? tb - ta : ta - tb
+      return diff || a.name.localeCompare(b.name, 'zh-CN')
+    })
+  }, [items, query, sortOrder])
+
+  const toggleSortOrder = () => {
+    const next: SortOrder = sortOrder === 'desc' ? 'asc' : 'desc'
+    setSortOrder(next)
+    localStorage.setItem('mine-sort-order', next)
+  }
 
 
   // 统一的素材编辑：标题 + 文字 + 可选换图/加图
@@ -289,6 +303,17 @@ function MinePage() {
           <SearchIcon className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索文件名或文字" className="h-11 pl-9" />
         </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-11 shrink-0 px-3"
+          title="按文件时间排序，点击切换最新/最早"
+          onClick={toggleSortOrder}
+        >
+          <ClockIcon className="size-4" />
+          {sortOrder === 'desc' ? '最新添加' : '最早添加'}
+          {sortOrder === 'desc' ? <ArrowDownIcon className="size-3.5" /> : <ArrowUpIcon className="size-3.5" />}
+        </Button>
         <span className="shrink-0 text-xs text-muted-foreground">{filtered.length} / {items.length} 项</span>
       </div>
 
