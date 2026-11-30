@@ -3,6 +3,7 @@ import { ImageViewer } from '@/components/common/ImageViewer'
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import {
+  BookmarkPlusIcon,
   ChevronDownIcon,
   CircleAlertIcon,
   CircleCheckIcon,
@@ -175,6 +176,31 @@ function StudioPage() {
   const [isDragging, setIsDragging] = useState(false)
   const [comfyCheck, setComfyCheck] = useState<(ComfyCheckResult & { info?: string }) | null>(null)
   const [checkingComfy, setCheckingComfy] = useState(false)
+  const [savingPrompt, setSavingPrompt] = useState(false)
+
+  const savePromptToMine = async () => {
+    const text = prompt.trim()
+    if (!text) return toast.info('提示词为空')
+    setSavingPrompt(true)
+    try {
+      const now = new Date()
+      const pad = (n: number) => String(n).padStart(2, '0')
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`
+      const firstLine = text.split('\n').map((line) => line.trim()).find(Boolean)?.slice(0, 16) || '提示词'
+      const res = await fetch('/userdata/text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: `提示词 ${firstLine} ${stamp}`, text }),
+      })
+      const out = (await res.json()) as { ok?: boolean; name?: string; error?: { message?: string } }
+      if (!res.ok || !out.ok) throw new Error(out.error?.message || '保存失败')
+      toast.success(`已添加到我的素材：${out.name || '提示词'}`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '保存失败')
+    } finally {
+      setSavingPrompt(false)
+    }
+  }
 
   const parsedComfyNodes = useMemo(
     () => parseComfyWorkflowNodes(apiConfig.comfyuiParams.workflowJson),
@@ -1613,6 +1639,17 @@ function StudioPage() {
                 <Button variant="ghost" size="sm" onClick={() => setCustomPrompt(null)}>
                   <RotateCcwIcon className="size-3.5" />
                   重置
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={savingPrompt}
+                  title="把当前提示词添加到我的素材"
+                  aria-label="把当前提示词添加到我的素材"
+                  onClick={() => void savePromptToMine()}
+                >
+                  <BookmarkPlusIcon className="size-3.5" />
+                  {savingPrompt ? '保存中' : '加素材'}
                 </Button>
                 <Button
                   variant="outline"
