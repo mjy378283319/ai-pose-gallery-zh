@@ -41,6 +41,28 @@ const upstreamAuth = upstream.username
 const upstreamOrigin = upstream.origin
 const upstreamHttp = upstream.protocol === 'https:' ? https : http
 
+/* ── ComfyUI 源切换：remote=B房(现有 bridge/frp)，local=本机 NAS(新卡 GPU 直通) ──
+   默认 remote：卡未到/驱动未装时应用行为完全不变。
+   切换写 USERDATA_DIR/comfy-target.json 持久化，容器重建后仍保持。 */
+const makeComfyCfg = (rawUrl) => {
+  const u = new URL(rawUrl)
+  return {
+    url: u,
+    auth: u.username ? 'Basic ' + Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`).toString('base64') : '',
+    origin: u.origin,
+    http: u.protocol === 'https:' ? https : http,
+  }
+}
+const remoteComfy = { url: upstream, auth: upstreamAuth, origin: upstreamOrigin, http: upstreamHttp }
+const localComfy = makeComfyCfg(process.env.LOCAL_COMFY_URL || 'http://host.docker.internal:8188')
+const COMFY_TARGET_FILE = path.join(USERDATA_DIR, 'comfy-target.json')
+let comfyTarget = (process.env.COMFY_TARGET || '').trim() === 'local' ? 'local' : 'remote'
+try {
+  const saved = JSON.parse(fs.readFileSync(COMFY_TARGET_FILE, 'utf8'))
+  if (saved?.target === 'local' || saved?.target === 'remote') comfyTarget = saved.target
+} catch { /* 无持久化文件，用默认值 */ }
+const currentComfy = () => (comfyTarget === 'local' ? localComfy : remoteComfy)
+
 /* ── 应用登录（方案B）：APP_PASSWORD 为空则不启用，保持本地开发无感 ── */
 const APP_PASSWORD = (process.env.APP_PASSWORD || '').trim()
 const AUTH_ENABLED = APP_PASSWORD.length > 0
@@ -368,7 +390,7 @@ async function handleApiProxy(req, res) {
 }
 
 /** /comfy HTTP 反向代理：保留原始 body（含 multipart /upload/image），去掉 Origin */
-async function handleComfyHttp(req, res, targetPath) {
+async function handleComfyHttp(req, res, targetPath, cfg = currentComfy()) {
   let body
   try {
     body = await readBody(req, 64 * 1024 * 1024)
@@ -378,18 +400,18 @@ async function handleComfyHttp(req, res, targetPath) {
   const headers = { ...req.headers }
   delete headers.origin
   delete headers['x-forwarded-for']
-  headers.host = upstream.host
-  if (upstreamAuth) headers.authorization = upstreamAuth
+  headers.host = cfg.url.host
+  if (cfg.auth) headers.authorization = cfg.auth
   // 浏览器可能用 chunked 上传参考图；重算长度，避免 transfer-encoding 与 content-length 冲突
   delete headers['transfer-encoding']
   if (body.length) headers['content-length'] = body.length
   else delete headers['content-length']
 
-  const upReq = upstreamHttp.request(
+  const upReq = cfg.http.request(
     {
-      protocol: upstream.protocol,
-      hostname: upstream.hostname,
-      port: upstream.port || (upstream.protocol === 'https:' ? 443 : 80),
+      protocol: cfg.url.protocol,
+      hostname: cfg.url.hostname,
+      port: cfg.url.port || (cfg.url.protocol === 'https:' ? 443 : 80),
       method: req.method,
       path: targetPath,
       headers,
@@ -409,18 +431,18 @@ async function handleComfyHttp(req, res, targetPath) {
 }
 
 /** /comfy WebSocket 反向代理：实时进度依赖它，断线时前端会自动退化为 HTTP 轮询 */
-function handleComfyUpgrade(req, clientSocket, head, targetPath) {
+function handleComfyUpgrade(req, clientSocket, head, targetPath, cfg = currentComfy()) {
   const headers = { ...req.headers }
   delete headers.origin
-  headers.host = upstream.host
-  if (upstreamAuth) headers.authorization = upstreamAuth
+  headers.host = cfg.url.host
+  if (cfg.auth) headers.authorization = cfg.auth
   headers.connection = 'Upgrade'
   headers.upgrade = 'websocket'
 
-  const upReq = upstreamHttp.request({
-    protocol: upstream.protocol,
-    hostname: upstream.hostname,
-    port: upstream.port || (upstream.protocol === 'https:' ? 443 : 80),
+  const upReq = cfg.http.request({
+    protocol: cfg.url.protocol,
+    hostname: cfg.url.hostname,
+    port: cfg.url.port || (cfg.url.protocol === 'https:' ? 443 : 80),
     method: 'GET',
     path: targetPath,
     headers,
@@ -1017,12 +1039,22 @@ function handleStatic(req, res, pathname) {
   serveIndex(res)
 }
 
+async function handleComfyTargetSet(req, res) {
+  let payload
+  try { payload = JSON.parse((await readBody(req, 4096)).toString()) } catch { return json(res, 400, '请求体无效') }
+  const t = String(payload?.target || '')
+  if (t !== 'local' && t !== 'remote') return json(res, 400, 'target 只能是 local 或 remote')
+  comfyTarget = t
+  try { fs.writeFileSync(COMFY_TARGET_FILE, JSON.stringify({ target: t })) } catch (e) { console.error('[comfy-target] persist failed', e) }
+  return sendJson(res, 200, { ok: true, target: comfyTarget })
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://localhost')
   const p = url.pathname
   if (p === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-    res.end(JSON.stringify({ ok: true, comfyui: upstreamOrigin, comfyBaseUrl: COMFY_BASE_URL, userdata: USERDATA_DIR, version: process.env.APP_VERSION || 'dev' }))
+    res.end(JSON.stringify({ ok: true, comfyui: upstreamOrigin, comfyTarget, comfyLocal: localComfy.origin, comfyBaseUrl: COMFY_BASE_URL, userdata: USERDATA_DIR, version: process.env.APP_VERSION || 'dev' }))
     return
   }
   // 登录接口本身必须匿名可达
@@ -1040,14 +1072,27 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, { enabled: true, pending, queued: bridgeTasks.size })
   }
   // 数据/代理接口需要登录；静态资源(index.html/assets/img 等)放行以便登录页渲染
-  const isDataApi = p === '/api/proxy' || p.startsWith('/comfy') || p.startsWith('/userdata')
+  const isDataApi = p === '/api/proxy' || p === '/api/comfy/target' || p.startsWith('/comfy') || p.startsWith('/userdata')
   if (isDataApi && !isAuthed(req)) return sendUnauthorized(res)
   if (p === '/api/proxy') return void handleApiProxy(req, res)
+  if (p === '/api/comfy/target') {
+    if (req.method === 'GET') {
+      return sendJson(res, 200, {
+        target: comfyTarget,
+        remote: remoteComfy.origin,
+        local: localComfy.origin,
+        bridge: BRIDGE_ENABLED,
+      })
+    }
+    if (req.method === 'POST') return void handleComfyTargetSet(req, res)
+    return json(res, 405, 'Method Not Allowed')
+  }
   if (p === '/comfy' || p.startsWith('/comfy/')) {
     const rest = p.replace(/^\/comfy/, '') || '/'
-    // Bridge 优先：启用时走轮询队列（不依赖 frp 隧道）
+    // local=本机新卡直连（GPU 直通容器）；remote=B房：Bridge 优先，其次 frp/upstream
+    if (comfyTarget === 'local') return void handleComfyHttp(req, res, `${rest}${url.search}`, localComfy)
     if (BRIDGE_ENABLED) return void handleBridgeComfy(req, res, `${rest}${url.search}`)
-    return void handleComfyHttp(req, res, `${rest}${url.search}`)
+    return void handleComfyHttp(req, res, `${rest}${url.search}`, remoteComfy)
   }
   if (p === '/userdata/list') {
     if (req.method !== 'GET') return json(res, 405, 'Method Not Allowed')
@@ -1096,12 +1141,12 @@ server.on('upgrade', (req, clientSocket, head) => {
   }
   if (!isAuthed(req)) { clientSocket.destroy(); return }
   const rest = p.replace(/^\/comfy/, '') || '/'
-  handleComfyUpgrade(req, clientSocket, head, `${rest}${url.search}`)
+  handleComfyUpgrade(req, clientSocket, head, `${rest}${url.search}`, currentComfy())
 })
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[pose-atlas] listening on :${PORT}`)
-  console.log(`[pose-atlas] ComfyUI upstream = ${upstreamOrigin}`)
+  console.log(`[pose-atlas] ComfyUI target = ${comfyTarget} (remote=${upstreamOrigin}, local=${localComfy.origin})`)
   console.log(`[pose-atlas] browser ComfyUI base = ${COMFY_BASE_URL}`)
   console.log(`[pose-atlas] userdata dir = ${USERDATA_DIR}`)
 })

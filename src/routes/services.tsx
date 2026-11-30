@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { ActivityIcon, LoaderCircleIcon, PlayIcon, RefreshCwIcon, SquareIcon, TriangleAlertIcon } from 'lucide-react'
+import { ActivityIcon, CpuIcon, LoaderCircleIcon, PlayIcon, RefreshCwIcon, ServerIcon, SquareIcon, TriangleAlertIcon } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -65,11 +65,47 @@ function ServiceRow({
   )
 }
 
+interface ComfyTarget {
+  target: 'local' | 'remote'
+  remote: string
+  local: string
+  bridge: boolean
+}
+
 function ServicesPage() {
   const [status, setStatus] = useState<SvcStatus | null>(null)
   const [logs, setLogs] = useState<LogLine[]>([])
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const [comfyTarget, setComfyTarget] = useState<ComfyTarget | null>(null)
+  const [switching, setSwitching] = useState(false)
+
+  const loadTarget = useCallback(async () => {
+    try {
+      const r = await fetch('/api/comfy/target')
+      if (r.ok) setComfyTarget(await r.json())
+    } catch { /* 忽略 */ }
+  }, [])
+
+  const switchTarget = async (target: 'local' | 'remote') => {
+    if (target === comfyTarget?.target) return
+    setSwitching(true)
+    try {
+      const r = await fetch('/api/comfy/target', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }),
+      })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(d?.error?.message || `HTTP ${r.status}`)
+      setComfyTarget((prev) => prev ? { ...prev, target } : prev)
+      toast.success(target === 'local' ? '已切换到本机 A3000m（ComfyUI 需已启动）' : '已切换到 B 房 4060')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '切换失败')
+    } finally {
+      setSwitching(false)
+    }
+  }
 
   const refresh = useCallback(async () => {
     try {
@@ -84,9 +120,10 @@ function ServicesPage() {
 
   useEffect(() => {
     void refresh()
+    void loadTarget()
     const t = setInterval(() => void refresh(), 5000)
     return () => clearInterval(t)
-  }, [refresh])
+  }, [refresh, loadTarget])
 
   const run = async (action: string, label: string) => {
     setBusy(action)
@@ -105,7 +142,7 @@ function ServicesPage() {
     <div className="space-y-4">
       <PageHeader
         title="服务控制台"
-        description="一处开关 B 房电脑的 ComfyUI / 桥接转发 / frpc 隧道。指令经安全通道下发到 4060 电脑，无需挨个找脚本。"
+        description="切换生图引擎（本机 A3000m / B 房 4060），并一处开关 B 房电脑的 ComfyUI / 桥接转发 / frpc 隧道。"
         actions={<Button size="sm" variant="outline" onClick={() => void refresh()}><RefreshCwIcon className="size-3.5" />刷新</Button>}
       />
 
@@ -115,6 +152,51 @@ function ServicesPage() {
           {error}（B 房服务管理器未启动或远程断开）
         </div>
       )}
+
+      {/* 生图引擎切换：独立于 bridge，bridge 离线也能切 */}
+      <div className="rounded-xl border bg-muted/20 p-3.5">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <CpuIcon className="size-4" />
+              <span className="text-sm font-semibold">生图引擎</span>
+              {comfyTarget && (
+                <span className="rounded-full bg-primary/15 px-2.5 py-0.5 text-xs font-semibold text-primary">
+                  当前：{comfyTarget.target === 'local' ? '本机 A3000m' : 'B 房 4060'}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              切到本机走 NAS 显卡（需 ComfyUI 容器已启动）；切回 B 房走桥接/frp。切换立即生效，不用重启应用。
+            </p>
+          </div>
+          <div className="flex gap-1.5">
+            <Button
+              size="sm"
+              variant={comfyTarget?.target === 'remote' ? 'default' : 'outline'}
+              disabled={switching || !comfyTarget}
+              onClick={() => void switchTarget('remote')}
+            >
+              <ServerIcon className="size-3.5" />B 房 4060
+            </Button>
+            <Button
+              size="sm"
+              variant={comfyTarget?.target === 'local' ? 'default' : 'outline'}
+              disabled={switching || !comfyTarget}
+              onClick={() => void switchTarget('local')}
+            >
+              <CpuIcon className="size-3.5" />本机 A3000m
+            </Button>
+          </div>
+        </div>
+        {comfyTarget && (
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-0.5 border-t pt-2 font-mono text-[10px] text-muted-foreground">
+            <span>remote → {comfyTarget.remote}</span>
+            <span>local → {comfyTarget.local}</span>
+            <span>bridge {comfyTarget.bridge ? '已启用' : '未启用'}</span>
+          </div>
+        )}
+      </div>
 
       {!status && !error && (
         <div className="flex items-center justify-center gap-2 rounded-xl border py-12 text-sm text-muted-foreground">
