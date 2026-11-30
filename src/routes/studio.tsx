@@ -13,6 +13,7 @@ import {
   DicesIcon,
   DownloadIcon,
   FileUpIcon,
+  FolderOpenIcon,
   HistoryIcon,
   ImagePlusIcon,
   KeyRoundIcon,
@@ -110,6 +111,16 @@ function parsePngMetadata(buffer: ArrayBuffer): { prompt?: string; workflow?: st
 
 const PROVIDER_LIST: ImageProviderId[] = ['gemini', 'gpt', 'qwen', 'doubao', 'comfyui']
 
+interface MinePickItem {
+  kind?: 'image' | 'text'
+  name: string
+  label?: string
+  url: string | null
+  urls?: string[]
+  caption: string
+  mtime: string
+}
+
 function StudioPage() {
   const {
     hydrated, activeTask, resumeGeneration, stopTracking,
@@ -169,6 +180,10 @@ function StudioPage() {
   const [extraUrlInput, setExtraUrlInput] = useState('')
   const [showUrlInput, setShowUrlInput] = useState(false)
   const [showHistoryPicker, setShowHistoryPicker] = useState(false)
+  const [showMinePicker, setShowMinePicker] = useState(false)
+  const [minePickItems, setMinePickItems] = useState<MinePickItem[]>([])
+  const [minePickerLoading, setMinePickerLoading] = useState(false)
+  const [minePickerError, setMinePickerError] = useState('')
   const [stitchModalUrl, setStitchModalUrl] = useState<string | null>(null)
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null)
   const [showAllHistory, setShowAllHistory] = useState(false)
@@ -177,6 +192,37 @@ function StudioPage() {
   const [comfyCheck, setComfyCheck] = useState<(ComfyCheckResult & { info?: string }) | null>(null)
   const [checkingComfy, setCheckingComfy] = useState(false)
   const [savingPrompt, setSavingPrompt] = useState(false)
+
+  useEffect(() => {
+    if (!showMinePicker) return
+    let cancelled = false
+    setMinePickerLoading(true)
+    setMinePickerError('')
+    void (async () => {
+      try {
+        const res = await fetch('/userdata/list', { cache: 'no-store' })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const data = (await res.json()) as { ok?: boolean; items?: MinePickItem[]; error?: string }
+        if (!data.ok && data.error) throw new Error(data.error)
+        if (!cancelled) setMinePickItems(data.items || [])
+      } catch (e) {
+        if (!cancelled) setMinePickerError(e instanceof Error ? e.message : '读取素材失败')
+      } finally {
+        if (!cancelled) setMinePickerLoading(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [showMinePicker])
+
+  const minePickerImages = useMemo(() => minePickItems.flatMap((item) => {
+    const urls = item.urls?.length ? item.urls : item.url ? [item.url] : []
+    const base = item.label || item.caption?.slice(0, 20) || item.name.replace(/\.[^.]+$/, '')
+    return urls.map((url, idx) => ({
+      key: `${item.name}:${idx}`,
+      url,
+      name: urls.length > 1 ? `${base} #${idx + 1}` : base,
+    }))
+  }), [minePickItems])
 
   const savePromptToMine = async () => {
     const text = prompt.trim()
@@ -867,7 +913,22 @@ function StudioPage() {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation()
+                      setShowMinePicker((s) => !s)
+                      setShowHistoryPicker(false)
+                      setShowUrlInput(false)
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10"
+                    title="从我的素材里选图作为参考"
+                  >
+                    <FolderOpenIcon className="size-3" />
+                    素材库选图
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
                       setShowHistoryPicker((s) => !s)
+                      setShowMinePicker(false)
                       setShowUrlInput(false)
                     }}
                     className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10"
@@ -882,6 +943,7 @@ function StudioPage() {
                       e.stopPropagation()
                       setShowUrlInput((s) => !s)
                       setShowHistoryPicker(false)
+                      setShowMinePicker(false)
                     }}
                     className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10"
                   >
@@ -919,6 +981,48 @@ function StudioPage() {
                           <img src={h.imageUrl} alt={h.recipeSummary || '历史生成图'} className="size-full object-cover" loading="lazy" />
                         </button>
                       ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {showMinePicker && (
+                <div className="rounded-xl border bg-muted/30 p-2.5">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      从我的素材选图（点击即加入，可连续选；共 {minePickerImages.length} 张）
+                    </span>
+                    <button type="button" onClick={() => setShowMinePicker(false)} className="rounded p-0.5 text-muted-foreground hover:text-foreground" aria-label="关闭">
+                      <XIcon className="size-3.5" />
+                    </button>
+                  </div>
+                  {minePickerLoading ? (
+                    <p className="py-4 text-center text-xs text-muted-foreground">读取素材中…</p>
+                  ) : minePickerError ? (
+                    <p className="py-4 text-center text-xs text-destructive">读取失败：{minePickerError}</p>
+                  ) : minePickerImages.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-muted-foreground">我的素材里还没有图片，先去「添加素材」上传吧</p>
+                  ) : (
+                    <div className="grid max-h-52 grid-cols-4 gap-1.5 overflow-y-auto sm:grid-cols-6">
+                      {minePickerImages.map((img) => {
+                        const alreadyAdded = extraImages.some((x) => x.url === img.url)
+                        return (
+                          <button
+                            key={img.key}
+                            type="button"
+                            onClick={() => {
+                              if (alreadyAdded) return toast.info('这张图已在参考图里')
+                              addExtraImage({ name: img.name || '素材参考图', url: img.url })
+                              toast.success(`已加入参考图：${img.name || '素材参考图'}`)
+                            }}
+                            title={img.name}
+                            className={`group relative aspect-square overflow-hidden rounded-md border bg-background transition ${alreadyAdded ? 'opacity-50' : 'hover:ring-2 hover:ring-primary'}`}
+                          >
+                            <img src={img.url} alt={img.name} className="size-full object-cover" loading="lazy" />
+                            <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-1 py-0.5 text-[9px] text-white">{img.name}</span>
+                          </button>
+                        )
+                      })}
                     </div>
                   )}
                 </div>
