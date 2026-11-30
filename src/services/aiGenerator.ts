@@ -1401,6 +1401,24 @@ async function trackComfyTask(params: {
   }
 }
 
+/** ComfyUI 预检结果：批量生成时只做一次，N 个任务复用，避免并发请求打爆 /comfy 代理 */
+export interface ComfyPreflight {
+  schemas: ComfyObjectInfo
+}
+
+/** 单独执行 ComfyUI 网络预检（服务在线 + 节点定义），供批量生成复用。
+ *  工作流匹配校验是纯本地计算，留到每个任务里用 schemas 做。 */
+export async function prepareComfyGeneration(params: {
+  config: ApiConfig
+  baseUrl: string
+  apiKey: string
+}): Promise<ComfyPreflight> {
+  const { config, baseUrl, apiKey } = params
+  await testComfyConnection(baseUrl, apiKey)
+  const schemas = await fetchComfyObjectInfo(baseUrl, apiKey, config.comfyuiParams.workflowJson)
+  return { schemas }
+}
+
 async function generateWithComfyUi(params: {
   recipe: RecipeState
   prompt: string
@@ -1411,6 +1429,8 @@ async function generateWithComfyUi(params: {
   onSubmitting?: (prepared?: PreparedComfyGeneration) => Promise<void>
   onSubmitted?: (task: ComfyTaskHandle) => Promise<void>
   signal?: AbortSignal
+  /** 批量生成时复用已做过的预检结果，避免 N 个任务并发把 /comfy 打爆 */
+  preflight?: ComfyPreflight
 }): Promise<{ imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }> {
   const { recipe, prompt, config, baseUrl, apiKey } = params
   const report = params.onProgress ?? (() => {})
@@ -1421,10 +1441,17 @@ async function generateWithComfyUi(params: {
     throw new Error(`[ComfyUI] ${parsedInfo.error || '工作流 JSON 无效'}`)
   }
 
-  // 0. 预检：服务在线 + 节点/模型与本机匹配
-  report({ stage: 'check', message: '正在检查 ComfyUI 服务与模型…' })
-  await testComfyConnection(baseUrl, apiKey)
-  const schemas = await fetchComfyObjectInfo(baseUrl, apiKey, cp.workflowJson)
+  // 0. 预检：服务在线 + 节点/模型与本机匹配。
+  // 批量时由调用方先做一次并传入 preflight，各任务直接复用，避免重复请求。
+  let schemas: ComfyObjectInfo
+  if (params.preflight) {
+    schemas = params.preflight.schemas
+  } else {
+    report({ stage: 'check', message: '正在检查 ComfyUI 服务与模型…' })
+    await testComfyConnection(baseUrl, apiKey)
+    schemas = await fetchComfyObjectInfo(baseUrl, apiKey, cp.workflowJson)
+  }
+  // 以下是纯本地计算（传了 schemas 的 checkComfyWorkflow 不发网络请求）
   const extraImageNodes = getWorkflowImages(cp.workflowJson, [cp.portraitNodeId, cp.costumeNodeId, cp.poseNodeId, cp.stitchedNodeId], schemas)
   const extraImages = recipe.workflowImagesIdentity === workflowIdentity(cp.workflowJson) ? recipe.workflowImages || {} : {}
   const selectedJson = applyWorkflowOverrides(cp.workflowJson, cp.parameterOverrides, schemas)
@@ -1697,6 +1724,7 @@ export async function generateCharacterImage(params: {
   onSubmitting?: (prepared?: PreparedComfyGeneration) => Promise<void>
   onSubmitted?: (task: ComfyTaskHandle) => Promise<void>
   signal?: AbortSignal
+  preflight?: ComfyPreflight
 }): Promise<{ imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }> {
   const { recipe, prompt, config, onProgress } = params
   const provider = config.activeProvider
@@ -1731,7 +1759,7 @@ export async function generateCharacterImage(params: {
   const baseUrl = (pCfg.baseUrl.trim() || PROVIDER_META[provider].defaultBaseUrl).replace(/\/+$/, '')
 
   if (provider === 'comfyui') {
-    return generateWithComfyUi({ recipe, prompt, config, baseUrl, apiKey, onProgress, onSubmitting: params.onSubmitting, onSubmitted: params.onSubmitted, signal: params.signal })
+    return generateWithComfyUi({ recipe, prompt, config, baseUrl, apiKey, onProgress, onSubmitting: params.onSubmitting, onSubmitted: params.onSubmitted, signal: params.signal, preflight: params.preflight })
   }
 
   // 判断当前请求是否需要转换为本地 Base64：

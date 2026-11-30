@@ -22,10 +22,12 @@ import {
   COMFYUI_WORKFLOW_TEMPLATES,
   DEFAULT_COMFY_PRESET,
   generateCharacterImage,
+  prepareComfyGeneration,
   extractImageKeywords,
   resumeComfyTask,
   ComfyTaskError,
   ComfySubmissionRejectedError,
+  type ComfyPreflight,
   type ComfyTaskHandle,
   type GenerationProgress,
   PROVIDER_META,
@@ -788,18 +790,41 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         // 不做单任务断点跟踪（activeTask 只支持一个），避免多任务互相覆盖；历史逐张写入。
         const sharedSnapshot = await snapshotGeneration(recipeSnapshot, configSnapshot, finalPrompt)
         controller.signal.throwIfAborted()
-        const jobs = Array.from({ length: total }, (_, index) => {
-          const record = makeRecord()
-          record.snapshot = sharedSnapshot
-          return generateCharacterImage({
-            recipe: recipeSnapshot, prompt: finalPrompt, config: configSnapshot, signal: controller.signal,
-            onProgress: (p) => setGenerationProgress({ ...p, message: `队列批次 ${index + 1}/${total} · ${p.message}` }),
-          }).then(async (result) => {
-            await completeGeneration(result, record, controller.signal, { silent: true })
-            return result
+        // 预检只做一次：原来每个任务都独立请求 /system_stats + /object_info（每任务约 11 个请求），
+        // 32 张并发 = ~350 个请求打爆 bridge/frp，导致 /comfy 超时、只出前 9 张。
+        let sharedPreflight: ComfyPreflight | undefined
+        if (configSnapshot.activeProvider === 'comfyui') {
+          const pCfg = configSnapshot.providers.comfyui
+          const baseUrl = (pCfg.baseUrl.trim() || PROVIDER_META.comfyui.defaultBaseUrl).replace(/\/+$/, '')
+          sharedPreflight = await prepareComfyGeneration({
+            config: configSnapshot, baseUrl, apiKey: pCfg.apiKey.trim(),
           })
-        })
-        await Promise.all(jobs)
+          controller.signal.throwIfAborted()
+        }
+        // 分批并发：每批最多 8 个，避免 32 个任务同时跟踪把 bridge/frp 与 ComfyUI 打爆
+        // （之前 32 全并发导致 /comfy 超时，只完成前 9 张）。
+        const BATCH_SIZE = 8
+        let done = 0
+        for (let start = 0; start < total; start += BATCH_SIZE) {
+          controller.signal.throwIfAborted()
+          const end = Math.min(start + BATCH_SIZE, total)
+          const jobs = Array.from({ length: end - start }, (_, offset) => {
+            const index = start + offset
+            const record = makeRecord()
+            record.snapshot = sharedSnapshot
+            return generateCharacterImage({
+              recipe: recipeSnapshot, prompt: finalPrompt, config: configSnapshot, signal: controller.signal,
+              preflight: sharedPreflight,
+              onProgress: (p) => setGenerationProgress({ ...p, message: `队列批次 ${index + 1}/${total} · ${p.message}` }),
+            }).then(async (result) => {
+              await completeGeneration(result, record, controller.signal, { silent: true })
+              done++
+              return result
+            })
+          })
+          await Promise.all(jobs)
+          setGenerationProgress({ stage: 'running', message: `已完成 ${done}/${total} 张`, percent: done / total })
+        }
         toast.success(`已完成 ${total} 张角色图并保存`)
       }
     } catch (e) {
