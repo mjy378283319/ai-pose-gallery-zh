@@ -1,0 +1,42 @@
+{
+  "10": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "portrait_placeholder.png"
+    },
+    "_meta": {
+      "title": "待矫正图片 · 由合成台上传"
+    }
+  },
+  "20": {
+    "class_type": "孤海人脸自动矫正",
+    "inputs": {
+      "图像": ["10", 0],
+      "开启人脸自动矫正": true,
+      "边缘裁剪": 2
+    },
+    "_meta": {
+      "title": "人脸自动矫正（孤海 · 双眼水平对齐）"
+    }
+  },
+  "31": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": ["20", 0],
+      "filename_prefix": "goohai_face_correct"
+    },
+    "_meta": {
+      "title": "保存矫正结果（PNG）"
+    }
+  },
+  "32": {
+    "class_type": "SaveImageJPG_GH",
+    "inputs": {
+      "图像": ["20", 0],
+      "文件名前缀": "goohai_face_correct"
+    },
+    "_meta": {
+      "title": "保存矫正结果（JPG · 体积小）"
+    }
+  }
+}

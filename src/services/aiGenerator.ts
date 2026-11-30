@@ -7,6 +7,7 @@ import qwen21TwoImageWorkflow from '@/workflows/qwen_image_21_2img.api.json'
 import zImageUpscaleFdWorkflow from '@/workflows/z_image_upscale_facedetailer.api.json'
 import zImageInt8Img2ImgWorkflow from '@/workflows/z_image_int8_img2img.api.json'
 import zImageInt8T2IWorkflow from '@/workflows/z_image_int8_t2i.api.json'
+import goohaiFaceCorrectWorkflow from '@/workflows/goohai_face_correct.api.json'
 
 export interface ProviderModelOption {
   value: string
@@ -482,7 +483,7 @@ function extractUniversalImage(json: any): string | null {
 type ComfyNode = { class_type: string; inputs: Record<string, any>; _meta?: { title?: string; studio?: { imageRole?: string } } }
 type ComfyWorkflow = Record<string, ComfyNode>
 
-export type ComfyPresetId = 'zimage_int8_t2i' | 'zimage_int8_img2img' | 'qwen21_2img' | 'qwen21_3img' | 'zimage_upscale_fd'
+export type ComfyPresetId = 'zimage_int8_t2i' | 'zimage_int8_img2img' | 'qwen21_2img' | 'qwen21_3img' | 'zimage_upscale_fd' | 'goohai_face_correct'
 
 export interface ComfyNodeMappings {
   promptNodeId: string
@@ -556,6 +557,11 @@ export const COMFYUI_WORKFLOW_TEMPLATES: Record<
     label: '⑤ 成品层：2K放大 + FaceDetailer 重绘（上传图/生成结果）',
     workflow: zImageUpscaleFdWorkflow as ComfyWorkflow,
     defaults: { promptNodeId: '3', portraitNodeId: '10', costumeNodeId: 'none', poseNodeId: 'none', stitchedNodeId: 'none' },
+  },
+  goohai_face_correct: {
+    label: '⑥ 人脸矫正（孤海工具箱 · 上传图→矫正→保存 JPG/PNG）',
+    workflow: goohaiFaceCorrectWorkflow as ComfyWorkflow,
+    defaults: { promptNodeId: 'none', portraitNodeId: '10', costumeNodeId: 'none', poseNodeId: 'none', stitchedNodeId: 'none' },
   },
 }
 
