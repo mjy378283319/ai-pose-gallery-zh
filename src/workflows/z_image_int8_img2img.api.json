@@ -121,7 +121,7 @@
       "cfg": 1.0,
       "sampler_name": "res_multistep",
       "scheduler": "simple",
-      "denoise": 1.0,
+      "denoise": 0.5,
       "positive": [
         "3",
         0
@@ -136,7 +136,7 @@
       ]
     },
     "_meta": {
-      "title": "KSampler 8步 / CFG 1 / denoise 1.0（重绘幅度）"
+      "title": "KSampler 8步 / CFG 1 / denoise 0.5（重绘幅度，保留底稿）"
     }
   },
   "7": {

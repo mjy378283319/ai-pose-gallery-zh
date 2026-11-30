@@ -56,7 +56,7 @@ const TASK_KEY = 'pose_atlas_active_task_v1'
 type ActiveTask = { task?: ComfyTaskHandle; prompt: string; summary: string; unknown?: boolean; snapshot?: GenerationSnapshot }
 const SAFE_MODE_KEY = 'pose_atlas_safe_mode_v1'
 
-const COMFY_CONFIG_VERSION = 8
+const COMFY_CONFIG_VERSION = 9
 
 const shouldEnableProxyByDefault = (provider?: ImageProviderId) =>
   provider === 'qwen' || provider === 'doubao'
@@ -155,7 +155,8 @@ function migrateComfy(
   // v7：工作流模板精简为 3 个（提示词生图 / 参考图生图 / Qwen2.1 三图融合），
   //     删除了所有用不了的旧模板（Omni 棋盘格、Qwen2509 需20G、旧 Qwen2.1 模型名错误）。
   // v8：新增两图融合模板（qwen21_2img，人像+姿势，服装靠文字描述，实测最稳）。
-  //     强制刷新浏览器缓存的旧工作流 JSON 快照到内置模板，否则下拉里看不到新模板。
+  // v9：图生图模板 denoise 1.0→0.5（1.0=完全按文字重画，底稿/参考图被噪声覆盖，出图与参考无关）。
+  //     强制刷新浏览器缓存的旧工作流 JSON 快照到内置模板。
   // 用户若手动导入了自定义工作流（custom），保留其 JSON 不覆盖。
   const isCustom = params.workflowPreset === 'custom'
   if (storedVer < 8 && !isCustom) {
@@ -169,6 +170,13 @@ function migrateComfy(
       ...tpl.defaults,
       parameterOverrides: undefined,
     })
+  }
+  if (storedVer < 9 && !isCustom) {
+    // 无论当前用哪个预设，都刷新 workflowJson 到该预设的最新内置模板（含 denoise 修正）。
+    const presetId = (params.workflowPreset in COMFYUI_WORKFLOW_TEMPLATES
+      ? params.workflowPreset : DEFAULT_COMFY_PRESET) as keyof typeof COMFYUI_WORKFLOW_TEMPLATES
+    nextParams.workflowJson = JSON.stringify(COMFYUI_WORKFLOW_TEMPLATES[presetId].workflow, null, 2)
+    nextParams.parameterOverrides = undefined
   }
   const nextProvider = { ...provider }
   if (!nextProvider.baseUrl.trim() || LEGACY_COMFY_BASE_URLS.includes(nextProvider.baseUrl.trim())) {

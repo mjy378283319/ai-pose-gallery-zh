@@ -215,9 +215,14 @@ export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic'
     clauses.push(`• 工作流参考：参考图${idx}（${reference.name || '补充参考'}）中的相关元素，具体用途以工作流要求为准。`)
     idx++
   }
+  // 纯附图（无人像/服装/姿势槽位）= 图生图重绘底稿：应明确"以图为底稿重绘"，
+  // 而不是"融合元素"——后者会让模型把它当风格参考自由发挥，出图与底稿无关。
+  const onlyExtraImages = !recipe.portrait && !recipe.costume && !recipe.pose && workflowImages.length === 0 && (recipe.extraImages || []).length > 0
   for (const extra of recipe.extraImages || []) {
     clauses.push(
-      `• 附加参考：融合图${idx}（${extra.name || '补充元素'}）中的元素、配饰、背景或光影细节。`
+      onlyExtraImages
+        ? `• 底稿重绘：图${idx}（${extra.name || '上传图片'}）是唯一底稿，以它为重绘基础，保留画面中的人物身份、五官、发型、服装、姿势、构图与背景，只优化画质、消除文字与水印，不要改画成其他人物或场景。`
+        : `• 附加参考：融合图${idx}（${extra.name || '补充元素'}）中的元素、配饰、背景或光影细节。`
     )
     idx++
   }
@@ -228,7 +233,9 @@ export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic'
   }
 
   const lines = [
-    `请根据${workflowImages.some((image) => image.role === 'character_sheet') ? '提供的角色设定参考' : `提供的 ${idx - 1} 张参考图`}，生成一张完整的${faceless ? '人物穿搭展示图' : isPhoto ? '真实人物照片' : '人物图像'}：`,
+    onlyExtraImages
+      ? '请根据提供的底稿图，重绘生成一张完整的人物图像：'
+      : `请根据${workflowImages.some((image) => image.role === 'character_sheet') ? '提供的角色设定参考' : `提供的 ${idx - 1} 张参考图`}，生成一张完整的${faceless ? '人物穿搭展示图' : isPhoto ? '真实人物照片' : '人物图像'}：`,
     ...clauses,
   ]
   if (styleInfo.prompt) {
