@@ -1,14 +1,15 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { DownloadIcon, HardDriveDownloadIcon, LoaderCircleIcon, SearchIcon, SparklesIcon, TagIcon, Trash2Icon, XIcon } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { DownloadIcon, HardDriveDownloadIcon, LoaderCircleIcon, RefreshCwIcon, SearchIcon, SparklesIcon, TagIcon, Trash2Icon, XIcon } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { PageHeader } from '@/components/common/PageHeader'
 import { ImageViewer } from '@/components/common/ImageViewer'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/lib/notifications'
+import { deleteNasGenerated, listNasGenerated, updateNasGeneratedMeta, type NasGeneratedItem } from '@/lib/nasGenerated'
 import { useStudio } from '@/store/studioStore'
-import type { GenerationHistoryItem } from '@/types/gallery'
+import type { GenerationHistoryItem, ImageProviderId } from '@/types/gallery'
 
 export const Route = createFileRoute('/history')({
   staticData: { title: '生成历史' },
@@ -23,31 +24,71 @@ function HistoryPage() {
   const [tagEdit, setTagEdit] = useState<GenerationHistoryItem | null>(null)
   const [tagDraft, setTagDraft] = useState('')
   const [extractingId, setExtractingId] = useState<string | null>(null)
+  const [nasItems, setNasItems] = useState<NasGeneratedItem[]>([])
+  const [nasLoading, setNasLoading] = useState(true)
+
+  const loadNas = useCallback(async () => {
+    setNasLoading(true)
+    setNasItems(await listNasGenerated())
+    setNasLoading(false)
+  }, [])
+  useEffect(() => { void loadNas() }, [loadNas])
+
+  // 合并浏览器索引与 NAS 全量索引：按 nasName 去重，NAS 记录按文件名为 id。
+  // 这样换浏览器/设备也能看到 NAS 上所有生成图。
+  const allItems = useMemo(() => {
+    const seen = new Set(history.map((h) => h.nasName).filter(Boolean) as string[])
+    const nasOnly: GenerationHistoryItem[] = nasItems
+      .filter((n) => !seen.has(n.name))
+      .map((n) => ({
+        id: `nas:${n.name}`,
+        createdAt: n.createdAt,
+        provider: (n.provider || 'comfyui') as ImageProviderId,
+        model: n.model || 'ComfyUI',
+        prompt: n.prompt || '',
+        imageUrl: n.url,
+        nasName: n.name,
+        recipeSummary: n.recipeSummary || n.prompt.slice(0, 40) || 'NAS 生成图',
+        tags: n.tags || [],
+      }))
+    return [...history, ...nasOnly].sort((a, b) => b.createdAt - a.createdAt)
+  }, [history, nasItems])
 
   // 所有出现过的标签（去重）
   const allTags = useMemo(() => {
     const set = new Set<string>()
-    history.forEach((h) => h.tags?.forEach((t) => set.add(t)))
+    allItems.forEach((h) => h.tags?.forEach((t) => set.add(t)))
     return Array.from(set).sort()
-  }, [history])
+  }, [allItems])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return history.filter((h) => {
+    return allItems.filter((h) => {
       if (activeTag && !h.tags?.includes(activeTag)) return false
       if (!q) return true
       return [h.recipeSummary, h.prompt, h.model, ...(h.tags || [])].some((s) => s?.toLowerCase().includes(q))
     })
-  }, [history, query, activeTag])
+  }, [allItems, query, activeTag])
 
   const openTagEdit = (item: GenerationHistoryItem) => {
     setTagEdit(item)
     setTagDraft((item.tags || []).join(', '))
   }
+  const persistTags = (item: GenerationHistoryItem, tags: string[]) => {
+    if (item.nasName && item.id.startsWith('nas:')) {
+      void updateNasGeneratedMeta(item.nasName, { tags, prompt: item.prompt, recipeSummary: item.recipeSummary }).then((ok) => {
+        if (!ok) return toast.error('NAS 标签保存失败')
+        setNasItems((prev) => prev.map((n) => n.name === item.nasName ? { ...n, tags } : n))
+        toast.success('关键词已保存到 NAS')
+      })
+    } else {
+      updateHistoryTags(item.id, tags)
+    }
+  }
   const saveTags = () => {
     if (!tagEdit) return
     const tags = tagDraft.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
-    updateHistoryTags(tagEdit.id, Array.from(new Set(tags)))
+    persistTags(tagEdit, Array.from(new Set(tags)))
     setTagEdit(null)
   }
   const autoExtract = async (item: GenerationHistoryItem) => {
@@ -56,9 +97,8 @@ function HistoryPage() {
     try {
       const tags = await extractKeywords(item.imageUrl)
       if (!tags.length) { toast.error('没识别出关键词'); return }
-      // 合并已有标签
       const merged = Array.from(new Set([...(item.tags || []), ...tags]))
-      updateHistoryTags(item.id, merged)
+      persistTags(item, merged)
       toast.success(`识别出 ${tags.length} 个关键词：${tags.slice(0, 5).join('、')}`)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '识别失败')
@@ -66,14 +106,29 @@ function HistoryPage() {
       setExtractingId(null)
     }
   }
+  const removeItem = (item: GenerationHistoryItem) => {
+    if (item.nasName && item.id.startsWith('nas:')) {
+      void deleteNasGenerated(item.nasName).then((ok) => {
+        if (!ok) return toast.error('删除失败')
+        setNasItems((prev) => prev.filter((n) => n.name !== item.nasName))
+        toast.success('已删除该条 NAS 记录')
+      })
+    } else {
+      removeHistoryItem(item.id)
+    }
+  }
 
   return (
     <div className="space-y-4">
       <PageHeader
         title="生成历史"
-        description={`共 ${history.length} 条。新图自动落盘 NAS（userdata/generated），浏览器只存链接；旧图可一键迁移。可打标签、筛选、复用提示词、下载或删除。`}
+        description={`共 ${allItems.length} 条（浏览器 ${history.length} · NAS ${nasItems.length}）。列表合并本机与 NAS 全量索引，换浏览器/设备也能看到 NAS 上所有生成图。可打标签、筛选、复用提示词、下载或删除。`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => void loadNas()} title="重新读取 NAS 生成图索引">
+              <RefreshCwIcon className="size-3.5" />
+              刷新 NAS
+            </Button>
             <div className="relative">
               <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -125,7 +180,7 @@ function HistoryPage() {
 
       {filtered.length === 0 ? (
         <div className="flex min-h-56 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed text-center text-muted-foreground">
-          <span className="text-sm">{history.length === 0 ? '还没有生成记录' : '没有匹配的记录'}</span>
+          <span className="text-sm">{nasLoading ? '正在读取 NAS 索引…' : allItems.length === 0 ? '还没有生成记录' : '没有匹配的记录'}</span>
           <span className="text-xs">在「AI 角色合成台」生成图片后会自动保存在这里</span>
         </div>
       ) : (
@@ -140,7 +195,7 @@ function HistoryPage() {
                     {h.nasName ? 'NAS' : '浏览器'}
                   </span>
                 </button>
-                <button type="button" onClick={() => removeHistoryItem(h.id)} title="删除此记录" className="absolute top-1.5 right-1.5 rounded-full bg-black/65 p-1 text-white opacity-85 transition hover:bg-destructive hover:opacity-100">
+                <button type="button" onClick={() => removeItem(h)} title="删除此记录" className="absolute top-1.5 right-1.5 rounded-full bg-black/65 p-1 text-white opacity-85 transition hover:bg-destructive hover:opacity-100">
                   <XIcon className="size-3" />
                 </button>
               </div>
