@@ -120,6 +120,9 @@ interface MinePickItem {
   urls?: string[]
   caption: string
   mtime: string
+  optimized?: boolean
+  originalText?: string
+  optimizedText?: string
 }
 
 function StudioPage() {
@@ -181,6 +184,8 @@ function StudioPage() {
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [showBatchText, setShowBatchText] = useState(false)
   const [batchText, setBatchText] = useState('')
+  const [showBatchMine, setShowBatchMine] = useState(false)
+  const [batchMineLoading, setBatchMineLoading] = useState(false)
   const [extraUrlInput, setExtraUrlInput] = useState('')
   const [showUrlInput, setShowUrlInput] = useState(false)
   const [showHistoryPicker, setShowHistoryPicker] = useState(false)
@@ -217,6 +222,43 @@ function StudioPage() {
     })()
     return () => { cancelled = true }
   }, [showMinePicker])
+
+  // 批量文生图：从我的素材导入提示词时读取素材列表（复用已加载结果，避免重复请求）
+  useEffect(() => {
+    if (!showBatchText || !showBatchMine || minePickItems.length) return
+    let cancelled = false
+    setBatchMineLoading(true)
+    void (async () => {
+      try {
+        const res = await fetch('/userdata/list', { cache: 'no-store' })
+        const data = (await res.json()) as { ok?: boolean; items?: MinePickItem[] }
+        if (!cancelled && res.ok) setMinePickItems(data.items || [])
+      } catch {} finally {
+        if (!cancelled) setBatchMineLoading(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [showBatchText, showBatchMine, minePickItems.length])
+
+  // 文字素材里的提示词：优先用优化版，其次原词，最后 caption
+  const batchMinePrompts = useMemo(() => minePickItems
+    .filter((item) => item.kind === 'text' || (item.caption && !item.url))
+    .map((item) => ({
+      key: item.name,
+      title: item.label || item.name.replace(/\.[^.]+$/, ''),
+      text: (item.optimized ? item.optimizedText || item.caption : item.caption || '').trim(),
+      optimized: Boolean(item.optimized),
+    }))
+    .filter((x) => x.text.length > 0), [minePickItems])
+
+  const appendBatchPrompts = (items: string[]) => {
+    const lines = batchText.split('\n').map((s) => s.trim()).filter(Boolean)
+    for (const text of items) {
+      const flat = text.split('\n').map((s) => s.trim()).filter(Boolean).join(' ')
+      if (flat && !lines.includes(flat)) lines.push(flat)
+    }
+    setBatchText(lines.slice(0, 64).join('\n'))
+  }
 
   const minePickerImages = useMemo(() => minePickItems.flatMap((item) => {
     const urls = item.urls?.length ? item.urls : item.url ? [item.url] : []
@@ -2091,6 +2133,47 @@ function StudioPage() {
           <p className="text-xs text-muted-foreground">
             每行一个提示词，一次提交多张不同的图。强制使用「① 提示词直接生图」工作流，纯文字无需参考图；结果自动保存到 NAS。单次最多 64 行。
           </p>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => setShowBatchMine((s) => !s)}>
+              <FolderOpenIcon className="mr-1 size-3.5" />
+              从我的素材导入提示词
+            </Button>
+            <span className="text-[11px] text-muted-foreground">文字素材可直接导入，已优化素材用优化后的词</span>
+          </div>
+          {showBatchMine && (
+            <div className="max-h-48 space-y-1 overflow-y-auto rounded-xl border bg-muted/30 p-2">
+              {batchMineLoading ? (
+                <p className="py-3 text-center text-xs text-muted-foreground">读取素材中…</p>
+              ) : batchMinePrompts.length === 0 ? (
+                <p className="py-3 text-center text-xs text-muted-foreground">我的素材里还没有文字提示词，先去「添加素材」添加文字，或在提示词卡片点「加素材」</p>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => { appendBatchPrompts(batchMinePrompts.map((x) => x.text)); toast.success(`已导入 ${batchMinePrompts.length} 条提示词`) }}
+                    className="mb-1 w-full rounded-lg bg-primary/10 px-2 py-1.5 text-xs font-medium text-primary hover:bg-primary/20"
+                  >
+                    全部导入（{batchMinePrompts.length} 条）
+                  </button>
+                  {batchMinePrompts.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => { appendBatchPrompts([item.text]); toast.success(`已导入：${item.title}`) }}
+                      className="flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-background"
+                      title={item.text}
+                    >
+                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">{item.optimized ? '已优化' : '文字'}</span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-medium">{item.title}</span>
+                        <span className="block truncate text-[11px] text-muted-foreground">{item.text}</span>
+                      </span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
           <Textarea
             value={batchText}
             onChange={(e) => setBatchText(e.target.value)}
