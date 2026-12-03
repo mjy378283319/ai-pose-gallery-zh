@@ -1136,7 +1136,8 @@ function handleGeneratedFile(res, encoded) {
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(target).toLowerCase()] || 'application/octet-stream',
       'Content-Length': st.size,
-      'Cache-Control': 'public, max-age=86400',
+      // 生成图含隐私内容：禁止任何中间缓存与浏览器磁盘缓存，单位电脑不留图
+      'Cache-Control': 'no-store, no-cache, private, must-revalidate',
     })
     fs.createReadStream(target).pipe(res)
   })
