@@ -166,7 +166,8 @@ function ServicesPage() {
               )}
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              切到本机走 NAS 显卡（需 ComfyUI 容器已启动）；切回 B 房走桥接。切换立即生效，不用重启应用。
+              切到本机走 NAS 显卡（需 ComfyUI 容器已启动）；切回 B 房走桥接（frp 已删，桥接是 B 房唯一通道）。切换立即生效。
+              <br />注意：生成图存 NAS 是浏览器直传应用接口，与这里选的通道无关；这里只决定「用哪张卡生图」。
             </p>
           </div>
           <div className="flex gap-1.5">
@@ -189,10 +190,28 @@ function ServicesPage() {
           </div>
         </div>
         {comfyTarget && (
-          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-0.5 border-t pt-2 font-mono text-[10px] text-muted-foreground">
-            <span>remote → {comfyTarget.remote || 'bridge'}</span>
-            <span>local → {comfyTarget.local}</span>
-            <span>bridge {comfyTarget.bridge ? '已启用' : '未启用'}</span>
+          <div className="mt-2 space-y-1.5 border-t pt-2">
+            <div className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
+              comfyTarget.target === 'local' || (comfyTarget.target === 'remote' && (comfyTarget.bridge || comfyTarget.remote))
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
+            }`}>
+              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                {comfyTarget.target === 'local'
+                  ? `通道：本机 GPU 直通 → ${comfyTarget.local}。需 NAS 上 ComfyUI 容器已启动。`
+                  : comfyTarget.bridge
+                    ? '通道：B 房桥接（B 房电脑主动出站轮询 NAS）。需在 B 房启动 ComfyUI-Console.exe 并开启桥接。'
+                    : comfyTarget.remote
+                      ? `通道：远端直连 → ${comfyTarget.remote}。需该地址从 NAS 可达。`
+                      : '当前无可用通道：B 房桥接未启用、也未配置远端直连地址。请到 B 房开启桥接，或在配置里填 COMFYUI_URL；本机 A3000m 装好后可直接切到本机。'}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[10px] text-muted-foreground">
+              <span>remote → {comfyTarget.remote || 'bridge'}</span>
+              <span>local → {comfyTarget.local}</span>
+              <span>bridge {comfyTarget.bridge ? '已启用' : '未启用'}</span>
+            </div>
           </div>
         )}
       </div>
