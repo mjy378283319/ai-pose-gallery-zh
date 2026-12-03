@@ -1,9 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClockIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderOpenIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, SparklesIcon, Trash2Icon, XIcon } from 'lucide-react'
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClockIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderOpenIcon, ListPlusIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, SparklesIcon, Trash2Icon, XIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/lib/notifications'
 import { useStudio } from '@/store/studioStore'
@@ -82,6 +84,10 @@ function MinePage() {
   const [added, setAdded] = useState<Set<string>>(new Set())
   const [edit, setEdit] = useState<EditState | null>(null)
   const [savingEdit, setSavingEdit] = useState(false)
+  // 批量添加关键词：每行一个，逐条保存为文字素材
+  const [showBatchAdd, setShowBatchAdd] = useState(false)
+  const [batchLines, setBatchLines] = useState('')
+  const [savingBatch, setSavingBatch] = useState(false)
   // 从生成记录选配图（编辑弹窗换图用）
   const [pickerFor, setPickerFor] = useState<'edit' | null>(null)
   const editImageRef = useRef<HTMLInputElement>(null)
@@ -126,6 +132,38 @@ function MinePage() {
     localStorage.setItem('mine-sort-order', next)
   }
 
+  // 批量添加关键词：每行一条，标题自动用「关键词 + 时间 + 序号」，避免覆盖
+  const saveBatchKeywords = async () => {
+    const lines = batchLines.split('\n').map((s) => s.trim()).filter(Boolean)
+    if (!lines.length) return toast.info('请先输入关键词，每行一个')
+    setSavingBatch(true)
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '')
+    let ok = 0
+    const failed: string[] = []
+    try {
+      for (let i = 0; i < lines.length; i++) {
+        const name = `关键词 ${stamp}-${String(i + 1).padStart(2, '0')}`
+        try {
+          const res = await fetch('/userdata/text', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, text: lines[i] }),
+          })
+          const out = (await res.json()) as { ok?: boolean; error?: { message?: string } }
+          if (!res.ok || !out.ok) throw new Error(out.error?.message || '保存失败')
+          ok++
+        } catch (e) {
+          failed.push(`${i + 1}: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+      await load()
+      if (ok) toast.success(`已添加 ${ok}/${lines.length} 条关键词到素材`)
+      if (failed.length) toast.error(`失败 ${failed.length} 条：${failed.slice(0, 3).join(' / ')}`)
+      if (ok) { setBatchLines(''); setShowBatchAdd(false) }
+    } finally {
+      setSavingBatch(false)
+    }
+  }
 
   // 统一的素材编辑：标题 + 文字 + 可选换图/加图
   const openEdit = (item: MineItem) => {
@@ -324,6 +362,10 @@ function MinePage() {
               </button>
               <Switch checked={showImages} onCheckedChange={(v) => { setShowImages(v); localStorage.setItem('mine-show-images', v ? '1' : '0') }} />
             </div>
+            <Button variant="outline" size="sm" onClick={() => setShowBatchAdd(true)} title="每行一个关键词，一次批量添加为文字素材">
+              <ListPlusIcon className="size-3.5" />
+              批量添加关键词
+            </Button>
             <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
               <RefreshCwIcon className="size-3.5" />
               刷新
@@ -616,6 +658,34 @@ function MinePage() {
           </div>
         </div>
       )}
+
+      <Dialog open={showBatchAdd} onOpenChange={(o) => !savingBatch && setShowBatchAdd(o)}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>批量添加关键词</DialogTitle>
+          </DialogHeader>
+          <p className="text-xs text-muted-foreground">
+            每行一个关键词/提示词，一次保存到 NAS 素材库。保存后可在「我的素材」编辑标题、加配图、标记已优化；也可在「批量文生图」里从素材导入。
+          </p>
+          <Textarea
+            value={batchLines}
+            onChange={(e) => setBatchLines(e.target.value)}
+            rows={14}
+            className="font-mono text-xs leading-relaxed"
+            placeholder={'写实风格柴犬\n赛博朋克东京夜景\n白色瓷杯静物摄影'}
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">共 {batchLines.split('\n').map((s) => s.trim()).filter(Boolean).length} 条</span>
+            <div className="flex gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setBatchLines('')} disabled={savingBatch}>清空</Button>
+              <Button size="sm" disabled={savingBatch || !batchLines.trim()} onClick={() => void saveBatchKeywords()}>
+                <ListPlusIcon className="mr-1 size-3.5" />
+                {savingBatch ? '保存中…' : '批量保存'}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }
