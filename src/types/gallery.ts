@@ -177,6 +177,8 @@ export interface GenerationHistoryItem {
   model: string
   prompt: string
   imageUrl: string
+  /** 图片本体已落盘 NAS 时记录文件名；此时 imageUrl 为 /userdata/generated/img/... 轻量 URL */
+  nasName?: string
   recipeSummary: string
   /** 用户自定义的关键词标签，便于按标签检索好图 */
   tags?: string[]

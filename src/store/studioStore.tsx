@@ -15,6 +15,7 @@ import { useComfyConnection, type ComfyConnectionState } from './useComfyConnect
 import { idbRead, idbWrite } from '@/lib/idbStorage'
 import { parseParameterWorkflow, workflowIdentity } from '@/lib/comfyWorkflowParameters'
 import { durableImage, snapshotGeneration } from '@/lib/generationSnapshot'
+import { deleteNasGenerated, saveGeneratedToNas, updateNasGeneratedMeta } from '@/lib/nasGenerated'
 import { recipeBackup } from '@/lib/recipeImages'
 import { randomSlot, type RandomScope, type ReferencePools, type ReferenceSlot } from '@/lib/randomRecipe'
 import {
@@ -292,6 +293,7 @@ interface StudioContextValue {
   addHistory: (item: Omit<GenerationHistoryItem, 'id' | 'createdAt'>) => void
   removeHistoryItem: (id: string) => void
   clearHistory: () => void
+  migrateHistoryToNas: () => Promise<void>
   updateHistoryTags: (id: string, tags: string[]) => void
   /** 用本地 ComfyUI 识图，从图片自动提取关键词；返回关键词数组 */
   extractKeywords: (imageSrc: string) => Promise<string[]>
@@ -653,10 +655,42 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     void persistHistory((current) => [{ ...item, id: crypto.randomUUID(), createdAt: Date.now() }, ...current]).catch(() => toast.error('历史记录保存失败，可能浏览器存储已满，请清理旧记录'))
   }
   const removeHistoryItem = (id: string) => {
-    void persistHistory((current) => current.filter((x) => x.id !== id)).then(() => toast.success('已删除该条记录')).catch(() => toast.error('删除失败'))
+    const item = historyRef.current.find((x) => x.id === id)
+    void persistHistory((current) => current.filter((x) => x.id !== id))
+      .then(() => {
+        if (item?.nasName) void deleteNasGenerated(item.nasName)
+        toast.success('已删除该条记录')
+      })
+      .catch(() => toast.error('删除失败'))
   }
   const updateHistoryTags = (id: string, tags: string[]) => {
-    void persistHistory((current) => current.map((x) => x.id === id ? { ...x, tags } : x)).then(() => toast.success('关键词已保存')).catch(() => toast.error('关键词保存失败'))
+    const item = historyRef.current.find((x) => x.id === id)
+    void persistHistory((current) => current.map((x) => x.id === id ? { ...x, tags } : x))
+      .then(() => {
+        if (item?.nasName) void updateNasGeneratedMeta(item.nasName, { tags, prompt: item.prompt, recipeSummary: item.recipeSummary })
+        toast.success('关键词已保存')
+      })
+      .catch(() => toast.error('关键词保存失败'))
+  }
+  // 把旧版存在浏览器 IndexedDB 里的图片迁移到 NAS，成功后替换 URL 并清掉 dataUrl。
+  const migrateHistoryToNas = async () => {
+    const targets = historyRef.current.filter((x) => !x.nasName && x.imageUrl.startsWith('data:image/'))
+    if (!targets.length) { toast.success('没有需要迁移的旧图片'); return }
+    let done = 0
+    for (const item of targets) {
+      try {
+        const nas = await saveGeneratedToNas(item.imageUrl, {
+          prompt: item.prompt, model: item.model, provider: item.provider,
+          recipeSummary: item.recipeSummary, tags: item.tags, createdAt: item.createdAt,
+        }, item.snapshot)
+        if (!nas) continue
+        await persistHistory((current) => current.map((x) => x.id === item.id
+          ? { ...x, imageUrl: nas.url, nasName: nas.name, snapshot: undefined }
+          : x))
+        done++
+      } catch {}
+    }
+    toast.success(done ? `已迁移 ${done}/${targets.length} 张到 NAS` : '迁移失败，请检查 NAS 挂载是否可写')
   }
   const extractKeywords = async (imageSrc: string): Promise<string[]> => {
     const comfy = apiConfig.providers.comfyui
@@ -668,7 +702,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     })
   }
   const clearHistory = () => {
-    void persistHistory(() => []).then(() => { localStorage.removeItem(HISTORY_KEY); toast.success('已清空记录') }).catch(() => toast.error('清空记录失败'))
+    const names = historyRef.current.map((x) => x.nasName).filter((n): n is string => Boolean(n))
+    void persistHistory(() => []).then(async () => {
+      localStorage.removeItem(HISTORY_KEY)
+      await Promise.all(names.map((n) => deleteNasGenerated(n)))
+      toast.success('已清空记录及 NAS 生成图')
+    }).catch(() => toast.error('清空记录失败'))
   }
 
   const refreshStitchPreview = async () => {
@@ -688,13 +727,24 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
   const completeGeneration = async (result: {imageUrl: string; modelUsed: string; providerUsed: ImageProviderId}, record: ActiveTask, signal: AbortSignal, options?: { silent?: boolean }) => {
     signal.throwIfAborted()
-    const imageUrl = await durableImage(result.imageUrl)
+    const durable = await durableImage(result.imageUrl)
     signal.throwIfAborted()
+    // 图片本体与配方快照落盘 NAS；浏览器历史只留轻量 URL，避免 IndexedDB 越来越大。
+    // NAS 不可写时回退原来的 dataUrl 行为，保证生成结果不丢。
+    const createdAt = Date.now()
+    const nas = await saveGeneratedToNas(
+      durable,
+      { prompt: record.prompt, model: result.modelUsed, provider: result.providerUsed, recipeSummary: record.summary, tags: [], createdAt },
+      record.snapshot,
+    )
+    signal.throwIfAborted()
+    const imageUrl = nas?.url || durable
+    const nasName = nas?.name
     setPreviewUrl(imageUrl)
     const id = record.task ? `comfy:${record.task.baseUrl}:${record.task.promptId}` : crypto.randomUUID()
     await persistHistory((current) => {
       signal.throwIfAborted()
-      return [{ id, createdAt: Date.now(), imageUrl, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: record.snapshot }, ...current.filter((x) => x.id !== id)]
+      return [{ id, createdAt, imageUrl, nasName, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: nas ? undefined : record.snapshot }, ...current.filter((x) => x.id !== id)]
     })
     signal.throwIfAborted()
     await saveActive(null)
@@ -885,6 +935,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         addHistory,
         removeHistoryItem,
         clearHistory,
+        migrateHistoryToNas,
         updateHistoryTags,
         extractKeywords,
       }}

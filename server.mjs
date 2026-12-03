@@ -7,7 +7,7 @@
  *  - /comfy/*              ComfyUI 反向代理（HTTP + WebSocket），去掉 Origin
  *                          让浏览器以为 ComfyUI 与本站同源，从而可以
  *                          跨房间 / 经公网控制 B 房 ComfyUI，无需 --enable-cors-header
- *  - /userdata/*           用户自有素材（挂卷，只读）：列表与图片
+ *  - /userdata/*           用户自有素材（挂卷）：列表与图片；generated/ 为生成图落盘目录
  *
  * 环境变量：
  *   PORT                    监听端口，默认 8080
@@ -31,6 +31,9 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT || 8080)
 const COMFY_BASE_URL = process.env.COMFY_BASE_URL || '/comfy'
 const USERDATA_DIR = path.resolve(process.env.USERDATA_DIR || path.join(ROOT, 'userdata'))
+// 生成图独立目录：与素材分开，避免素材列表被生成图淹没；真实路径 = 挂载卷/userdata/generated
+const GENERATED_DIR = () => path.join(USERDATA_DIR, 'generated')
+const GENERATED_INDEX = () => path.join(GENERATED_DIR(), 'index.json')
 const MAX_PROXY_BODY = 10 * 1024 * 1024
 const USER_IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif'])
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -1031,6 +1034,144 @@ async function handleUserdataCaption(req, res) {
   })
 }
 
+/* ── 生成图库：落盘 NAS（USERDATA_DIR/generated），浏览器只留 URL ──
+ *  - POST /userdata/generated/save  { data(base64 dataURL), meta{prompt,model,tags,recipeSummary,createdAt,provider} }
+ *  - GET  /userdata/generated/list  → { items:[{name,url,prompt,model,tags,...}] }
+ *  - GET  /userdata/generated/img/<文件名>
+ *  - DELETE /userdata/generated?name=<文件名>
+ * index.json 只存文本元数据（不含图片本体），按 name 建索引，便于刷新后重建历史。
+ */
+async function readGeneratedIndex() {
+  try {
+    const parsed = JSON.parse(await fs.promises.readFile(GENERATED_INDEX(), 'utf8'))
+    return Array.isArray(parsed) ? parsed : []
+  } catch { return [] }
+}
+async function writeGeneratedIndex(items) {
+  await fs.promises.mkdir(GENERATED_DIR(), { recursive: true })
+  await fs.promises.writeFile(GENERATED_INDEX(), JSON.stringify(items, null, 2) + '\n', 'utf8')
+}
+function generatedName(raw) {
+  if (typeof raw !== 'string') return null
+  const name = raw.trim().replace(/\\/g, '/').split('/').pop() || ''
+  if (!name || name.startsWith('.') || name.includes('/') || name.includes('\\')) return null
+  if (!/^\d{8}-\d{6}-[a-z0-9]+\.(png|jpe?g|webp)$/i.test(name)) return null
+  return name
+}
+function generatedDataUrlToBuffer(dataUrl) {
+  if (typeof dataUrl !== 'string') return null
+  const m = /^data:image\/(png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl)
+  if (!m) return null
+  let buf
+  try { buf = Buffer.from(m[2].replace(/\s/g, ''), 'base64') } catch { return null }
+  if (!buf.length || buf.length > MAX_UPLOAD_BYTES) return null
+  const type = m[1].toLowerCase()
+  const okPng = type === 'png' && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  const okJpg = (type === 'jpg' || type === 'jpeg') && buf[0] === 0xff && buf[1] === 0xd8
+  const okWebp = type === 'webp' && buf.subarray(8, 12).toString() === 'WEBP'
+  if (!(okPng || okJpg || okWebp)) return null
+  const ext = type === 'jpeg' ? 'jpg' : type
+  if (ext === 'gif') return null
+  return { buf, ext }
+}
+async function handleGeneratedSave(req, res) {
+  let raw
+  try { raw = await readBody(req, 30 * 1024 * 1024) } catch { return json(res, 413, '请求体过大（单张图片上限约 20 MB）') }
+  let body
+  try { body = JSON.parse(raw.toString('utf8')) } catch { return json(res, 400, '无效的 JSON') }
+  const parsed = generatedDataUrlToBuffer(body.data)
+  if (!parsed) return json(res, 400, '图片数据无效或超过 20 MB')
+  const meta = body.meta && typeof body.meta === 'object' && !Array.isArray(body.meta) ? body.meta : {}
+  const createdAt = Number.isFinite(meta.createdAt) ? Number(meta.createdAt) : Date.now()
+  const d = new Date(createdAt)
+  const p2 = (n) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`
+  const name = `${stamp}-${crypto.randomBytes(4).toString('hex')}.${parsed.ext}`
+  try {
+    await fs.promises.mkdir(GENERATED_DIR(), { recursive: true })
+    await fs.promises.writeFile(path.join(GENERATED_DIR(), name), parsed.buf)
+    const entry = {
+      name,
+      url: `/userdata/generated/img/${encodeURIComponent(name)}`,
+      createdAt,
+      prompt: typeof meta.prompt === 'string' ? meta.prompt.slice(0, 20000) : '',
+      model: typeof meta.model === 'string' ? meta.model.slice(0, 200) : '',
+      provider: typeof meta.provider === 'string' ? meta.provider.slice(0, 80) : '',
+      recipeSummary: typeof meta.recipeSummary === 'string' ? meta.recipeSummary.slice(0, 2000) : '',
+      tags: Array.isArray(meta.tags) ? meta.tags.filter((t) => typeof t === 'string').slice(0, 100) : [],
+      size: parsed.buf.length,
+    }
+    // 配方快照含参考图 base64，单独落 sidecar，不进浏览器 IndexedDB
+    if (body.snapshot && typeof body.snapshot === 'object' && !Array.isArray(body.snapshot)) {
+      try {
+        await fs.promises.writeFile(
+          path.join(GENERATED_DIR(), name.replace(/\.[^.]+$/, '') + '.json'),
+          JSON.stringify(body.snapshot, null, 2) + '\n',
+          'utf8',
+        )
+      } catch {}
+    }
+    const items = await readGeneratedIndex()
+    items.unshift(entry)
+    await writeGeneratedIndex(items.slice(0, 5000))
+    return sendJson(res, 200, { ok: true, ...entry })
+  } catch (err) {
+    return json(res, 500, `保存生成图失败（挂载是否只读？）：${err instanceof Error ? err.message : err}`)
+  }
+}
+async function handleGeneratedList(res) {
+  const items = await readGeneratedIndex()
+  items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+  return sendJson(res, 200, { ok: true, items })
+}
+function handleGeneratedFile(res, encoded) {
+  let name
+  try { name = decodeURIComponent(encoded) } catch { return json(res, 400, 'Bad filename') }
+  name = generatedName(name)
+  if (!name) return json(res, 400, 'Bad filename')
+  const target = safePath(GENERATED_DIR(), name)
+  if (!target) return json(res, 400, 'Bad filename')
+  fs.stat(target, (err, st) => {
+    if (err || !st.isFile()) return json(res, 404, 'Not found')
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(target).toLowerCase()] || 'application/octet-stream',
+      'Content-Length': st.size,
+      'Cache-Control': 'public, max-age=86400',
+    })
+    fs.createReadStream(target).pipe(res)
+  })
+}
+async function handleGeneratedDelete(req, res, url) {
+  const name = generatedName(url.searchParams.get('name'))
+  if (!name) return json(res, 400, 'Bad filename')
+  try {
+    await fs.promises.unlink(path.join(GENERATED_DIR(), name)).catch(() => {})
+    await fs.promises.unlink(path.join(GENERATED_DIR(), name.replace(/\.[^.]+$/, '') + '.json')).catch(() => {})
+    const items = (await readGeneratedIndex()).filter((x) => x.name !== name)
+    await writeGeneratedIndex(items)
+    return sendJson(res, 200, { ok: true, name })
+  } catch (err) {
+    return json(res, 500, `删除失败：${err instanceof Error ? err.message : err}`)
+  }
+}
+async function handleGeneratedMeta(req, res) {
+  let raw
+  try { raw = await readBody(req, 2 * 1024 * 1024) } catch { return json(res, 413, '请求体过大') }
+  let body
+  try { body = JSON.parse(raw.toString('utf8')) } catch { return json(res, 400, '无效的 JSON') }
+  const name = generatedName(body.name)
+  if (!name) return json(res, 400, 'Bad filename')
+  const items = await readGeneratedIndex()
+  const idx = items.findIndex((x) => x.name === name)
+  if (idx < 0) return json(res, 404, 'Not found')
+  const patch = body.meta && typeof body.meta === 'object' && !Array.isArray(body.meta) ? body.meta : {}
+  if (Object.hasOwn(patch, 'prompt') && typeof patch.prompt === 'string') items[idx].prompt = patch.prompt.slice(0, 20000)
+  if (Object.hasOwn(patch, 'tags') && Array.isArray(patch.tags)) items[idx].tags = patch.tags.filter((t) => typeof t === 'string').slice(0, 100)
+  if (Object.hasOwn(patch, 'recipeSummary') && typeof patch.recipeSummary === 'string') items[idx].recipeSummary = patch.recipeSummary.slice(0, 2000)
+  await writeGeneratedIndex(items)
+  return sendJson(res, 200, { ok: true, name })
+}
+
 function handleUserdataFile(res, kind, encoded) {
   let name
   try {
@@ -1205,6 +1346,26 @@ const server = http.createServer((req, res) => {
   if (p === '/userdata/image') {
     if (req.method === 'DELETE') return void handleUserdataImageDelete(req, res, url)
     return json(res, 405, 'Method Not Allowed')
+  }
+  if (p === '/userdata/generated') {
+    if (req.method === 'DELETE') return void handleGeneratedDelete(req, res, url)
+    return json(res, 405, 'Method Not Allowed')
+  }
+  if (p === '/userdata/generated/save') {
+    if (req.method === 'POST') return void handleGeneratedSave(req, res)
+    return json(res, 405, 'Method Not Allowed')
+  }
+  if (p === '/userdata/generated/list') {
+    if (req.method === 'GET') return void handleGeneratedList(res)
+    return json(res, 405, 'Method Not Allowed')
+  }
+  if (p === '/userdata/generated/meta') {
+    if (req.method === 'POST') return void handleGeneratedMeta(req, res)
+    return json(res, 405, 'Method Not Allowed')
+  }
+  if (p.startsWith('/userdata/generated/img/')) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, 'Method Not Allowed')
+    return void handleGeneratedFile(res, p.slice('/userdata/generated/img/'.length))
   }
   if (p.startsWith('/userdata/img/') || p.startsWith('/userdata/caption/')) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, 'Method Not Allowed')

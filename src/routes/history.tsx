@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { DownloadIcon, LoaderCircleIcon, SearchIcon, SparklesIcon, TagIcon, Trash2Icon, XIcon } from 'lucide-react'
+import { DownloadIcon, HardDriveDownloadIcon, LoaderCircleIcon, SearchIcon, SparklesIcon, TagIcon, Trash2Icon, XIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { PageHeader } from '@/components/common/PageHeader'
 import { ImageViewer } from '@/components/common/ImageViewer'
@@ -16,7 +16,7 @@ export const Route = createFileRoute('/history')({
 })
 
 function HistoryPage() {
-  const { history, removeHistoryItem, clearHistory, setCustomPrompt, updateHistoryTags, extractKeywords } = useStudio()
+  const { history, removeHistoryItem, clearHistory, migrateHistoryToNas, setCustomPrompt, updateHistoryTags, extractKeywords } = useStudio()
   const [query, setQuery] = useState('')
   const [activeTag, setActiveTag] = useState<string | null>(null)
   const [zoomUrl, setZoomUrl] = useState<string | null>(null)
@@ -71,7 +71,7 @@ function HistoryPage() {
     <div className="space-y-4">
       <PageHeader
         title="生成历史"
-        description={`全部生成记录已完整保存在本机浏览器（共 ${history.length} 条）。可打关键词标签、按标签筛选、复用提示词、下载或删除。`}
+        description={`共 ${history.length} 条。新图自动落盘 NAS（userdata/generated），浏览器只存链接；旧图可一键迁移。可打标签、筛选、复用提示词、下载或删除。`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
@@ -83,6 +83,12 @@ function HistoryPage() {
                 className="h-9 w-56 pl-8 text-xs"
               />
             </div>
+            {history.some((h) => !h.nasName && h.imageUrl.startsWith('data:')) && (
+              <Button variant="outline" size="sm" onClick={() => void migrateHistoryToNas()} title="把旧版存在浏览器里的图片传到 NAS，释放浏览器空间">
+                <HardDriveDownloadIcon className="size-3.5" />
+                迁移旧图到 NAS
+              </Button>
+            )}
             {history.length > 0 && (
               <Button variant="ghost" size="sm" onClick={clearHistory}>
                 <Trash2Icon className="size-3.5" />
@@ -130,6 +136,9 @@ function HistoryPage() {
                 <button type="button" aria-label={`查看记录：${h.recipeSummary}`} onClick={() => setZoomUrl(h.imageUrl)} className="block h-full w-full cursor-zoom-in">
                   <img src={h.imageUrl} alt={h.recipeSummary} className="h-full w-full object-cover transition group-hover:scale-105" />
                   <span className="absolute bottom-1.5 left-1.5 max-w-[calc(100%-12px)] truncate rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white">{h.model}</span>
+                  <span className={`absolute top-1.5 left-1.5 rounded-md px-1.5 py-0.5 text-[10px] ${h.nasName ? 'bg-emerald-600/85 text-white' : 'bg-amber-600/85 text-white'}`}>
+                    {h.nasName ? 'NAS' : '浏览器'}
+                  </span>
                 </button>
                 <button type="button" onClick={() => removeHistoryItem(h.id)} title="删除此记录" className="absolute top-1.5 right-1.5 rounded-full bg-black/65 p-1 text-white opacity-85 transition hover:bg-destructive hover:opacity-100">
                   <XIcon className="size-3" />

@@ -94,6 +94,7 @@ curl -s http://127.0.0.1:8198/comfy/system_stats | head -c 300
 2. 「合成台」导入 API 格式工作流；Base URL 保持 `/comfy`。
 3. 选人像/服装/姿势 → 合成。bridge 模式进度走 HTTP 轮询，属正常。
 4. 提示词可在右上角「加素材」一键存入「我的素材」。
+5. 生成图自动落盘 NAS：`/app/userdata/generated/`（宿主机 = `USERDATA_DIR/generated`，如 `/mnt/user/appdata/ai-pose-gallery-zh/userdata/generated`）。每张图一个文件，同名 `.json` 是配方快照，`index.json` 是文本索引；浏览器「生成历史」只存轻量 URL。旧版存在浏览器里的图，在「生成历史」点「迁移旧图到 NAS」即可搬过去。
 
 ## 八、安全
 
