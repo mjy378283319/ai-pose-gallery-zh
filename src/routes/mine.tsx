@@ -73,7 +73,7 @@ interface EditState {
 }
 
 function MinePage() {
-  const { addExtraImage, setCustomPrompt, history } = useStudio()
+  const { addExtraImage, setCustomPrompt, history, startBatchTextGeneration, isGenerating } = useStudio()
   const [items, setItems] = useState<MineItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -88,6 +88,36 @@ function MinePage() {
   const [showBatchAdd, setShowBatchAdd] = useState(false)
   const [batchLines, setBatchLines] = useState('')
   const [savingBatch, setSavingBatch] = useState(false)
+  // 批量选词模式：开启后点素材卡片即选中，选满后一键批量文生图
+  const [batchPickMode, setBatchPickMode] = useState(false)
+  const [batchPicked, setBatchPicked] = useState<Set<string>>(new Set())
+
+  const pickablePrompts = useMemo(() => items
+    .filter((item) => (item.kind === 'text' || (item.caption && !item.url)))
+    .map((item) => ({
+      name: item.name,
+      title: item.label || item.name.replace(/\.[^.]+$/, ''),
+      text: (item.optimized ? item.optimizedText || item.caption : item.caption || '').trim(),
+    }))
+    .filter((x) => x.text.length > 0), [items])
+
+  const toggleBatchPick = (item: MineItem) => {
+    setBatchPicked((prev) => {
+      const next = new Set(prev)
+      if (next.has(item.name)) next.delete(item.name)
+      else next.add(item.name)
+      return next
+    })
+  }
+
+  const runPickedBatch = () => {
+    const prompts = pickablePrompts.filter((x) => batchPicked.has(x.name)).map((x) => x.text)
+    if (!prompts.length) return toast.info('先点选要生成的提示词')
+    void startBatchTextGeneration(prompts)
+    toast.success(`已提交 ${prompts.length} 张，去合成台看进度`)
+    setBatchPickMode(false)
+    setBatchPicked(new Set())
+  }
   // 从生成记录选配图（编辑弹窗换图用）
   const [pickerFor, setPickerFor] = useState<'edit' | null>(null)
   const editImageRef = useRef<HTMLInputElement>(null)
@@ -351,6 +381,22 @@ function MinePage() {
         actions={
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-1.5">
+              <Switch
+                checked={batchPickMode}
+                onCheckedChange={(v) => { setBatchPickMode(v); if (!v) setBatchPicked(new Set()) }}
+                title="开启后点素材卡片即选中提示词"
+              />
+              <button
+                type="button"
+                onClick={() => { setBatchPickMode((v) => !v); setBatchPicked(new Set()) }}
+                className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <ListPlusIcon className="size-3.5" />
+                批量选词
+                {batchPickMode && <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">已选 {batchPicked.size}</span>}
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => { const next = !showImages; setShowImages(next); localStorage.setItem('mine-show-images', next ? '1' : '0') }}
@@ -404,6 +450,22 @@ function MinePage() {
         <span className="shrink-0 text-xs text-muted-foreground">{filtered.length} / {items.length} 项</span>
       </div>
 
+      {batchPickMode && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2">
+          <span className="text-xs text-foreground">
+            批量选词已开启：点下方文字素材卡片即选中（已选 <strong className="text-primary">{batchPicked.size}</strong> 条）
+          </span>
+          <div className="ml-auto flex gap-1.5">
+            <Button size="sm" variant="ghost" onClick={() => setBatchPicked(new Set())}>清空</Button>
+            <Button size="sm" variant="outline" onClick={() => setBatchPicked(new Set(pickablePrompts.map((x) => x.name)))}>全选（{pickablePrompts.length}）</Button>
+            <Button size="sm" disabled={isGenerating || batchPicked.size === 0} onClick={runPickedBatch}>
+              <ListPlusIcon className="mr-1 size-3.5" />
+              批量生成 {batchPicked.size} 张
+            </Button>
+          </div>
+        </div>
+      )}
+
       {error && (
         <div className="mt-4 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
           读取失败：{error}
@@ -427,8 +489,20 @@ function MinePage() {
             const isText = item.kind === 'text'
             const hasImg = Boolean(item.url)
             const imgCount = isText ? (item.imageNames?.length || (item.url ? 1 : 0)) : 0
+            const pickable = pickablePrompts.some((x) => x.name === item.name)
+            const picked = batchPicked.has(item.name)
             return (
-              <div key={item.name} className="overflow-hidden rounded-xl border bg-card">
+              <div
+                key={item.name}
+                onClick={batchPickMode && pickable ? () => toggleBatchPick(item) : undefined}
+                className={`overflow-hidden rounded-xl border bg-card ${batchPickMode && pickable ? 'cursor-pointer transition hover:ring-2 hover:ring-primary' : ''} ${picked ? 'ring-2 ring-primary' : ''}`}
+              >
+                {batchPickMode && pickable && (
+                  <div className={`flex items-center gap-1 px-2.5 py-1 text-[11px] ${picked ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
+                    {picked ? <CheckIcon className="size-3" /> : <PlusIcon className="size-3" />}
+                    {picked ? '已选中' : '点击选中'}
+                  </div>
+                )}
                 {showImages && hasImg ? (
                   <div className="relative aspect-square bg-muted/60">
                     <img src={item.url || undefined} alt={item.caption || item.label || item.name} loading="lazy" className="size-full object-contain" />
@@ -449,7 +523,7 @@ function MinePage() {
                   {!isText && <div className="line-clamp-2 min-h-8 text-xs" title={item.caption || item.name}>{item.caption || <span className="text-muted-foreground">{item.name}</span>}</div>}
                   {isText && hasImg && <div className="truncate text-xs font-medium">{item.label || item.name}</div>}
                   {item.optimized && !hasImg && <span className="w-fit rounded bg-emerald-600/15 px-1.5 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-400">已优化</span>}
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1" onClick={batchPickMode ? (e) => e.stopPropagation() : undefined}>
                     {(hasImg || isText) && (
                       <Button size="sm" className="flex-1 px-2" onClick={() => isText ? useText(item) : add(item)}>
                         {isText ? <><FileTextIcon className="size-3.5" />提示词</> : added.has(item.name) ? <><CheckIcon className="size-3.5" />已加</> : <><PlusIcon className="size-3.5" />加入配方</>}
