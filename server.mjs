@@ -537,6 +537,18 @@ async function handleUserdataList(res) {
       const parsed = JSON.parse(await fs.promises.readFile(path.join(USERDATA_DIR, 'captions.json'), 'utf8'))
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) captions = parsed
     } catch {}
+    const meta = await readMaterialMeta()
+    const withMeta = (kind, name, base) => {
+      const m = meta[materialMetaKey(kind, name)]
+      if (!m || typeof m !== 'object') return base
+      return {
+        ...base,
+        optimized: Boolean(m.optimized),
+        originalText: typeof m.originalText === 'string' ? m.originalText : base.caption,
+        optimizedText: typeof m.optimizedText === 'string' ? m.optimizedText : base.caption,
+        optimizedAt: typeof m.optimizedAt === 'string' ? m.optimizedAt : '',
+      }
+    }
 
     const readDirSafe = async (dir) => {
       try { return await fs.promises.readdir(dir, { withFileTypes: true }) } catch { return [] }
@@ -576,14 +588,14 @@ async function handleUserdataList(res) {
       const caption = await new Promise((resolve) => captionFor(f.name, captions, resolve))
       let st = null
       try { st = await fs.promises.stat(f.full) } catch {}
-      items.push({
+      items.push(withMeta('image', f.name, {
         kind: 'image',
         name: f.name,
         url: `/userdata/img/${encodeURIComponent(f.name)}`,
         caption,
         size: st?.size || 0,
         mtime: st ? st.mtime.toISOString() : '',
-      })
+      }))
     }
 
     for (const e of textFiles) {
@@ -594,7 +606,7 @@ async function handleUserdataList(res) {
       try { st = await fs.promises.stat(full) } catch {}
       // 文字项可附加多张配图：images/<label>.<ext> 为主图，images/<label>__2.<ext>... 为附图
       const imgs = attachedImages(files, label)
-      items.push({
+      items.push(withMeta('text', e.name, {
         kind: 'text',
         name: e.name,
         label,
@@ -605,7 +617,7 @@ async function handleUserdataList(res) {
         caption: text,
         size: st?.size || 0,
         mtime: st ? st.mtime.toISOString() : '',
-      })
+      }))
     }
 
     sendJson(res, 200, { ok: true, items })
@@ -635,6 +647,40 @@ function updateCaptions(updates, cb) {
     for (const [k, v] of Object.entries(updates)) cap[k] = v
     fs.writeFile(file, JSON.stringify(cap, null, 2) + '\n', 'utf8', (wErr) => cb(wErr))
   })
+}
+
+const MATERIAL_META_FILE = () => path.join(USERDATA_DIR, 'material-meta.json')
+const materialMetaKey = (kind, name) => `${kind === 'text' ? 'text' : 'image'}:${name}`
+
+async function readMaterialMeta() {
+  try {
+    const parsed = JSON.parse(await fs.promises.readFile(MATERIAL_META_FILE(), 'utf8'))
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch { return {} }
+}
+
+async function writeMaterialMeta(meta) {
+  await fs.promises.mkdir(USERDATA_DIR, { recursive: true })
+  await fs.promises.writeFile(MATERIAL_META_FILE(), JSON.stringify(meta, null, 2) + '\n', 'utf8')
+}
+
+async function updateMaterialMeta(updates = {}, removals = []) {
+  const meta = await readMaterialMeta()
+  for (const key of removals) delete meta[key]
+  for (const [key, value] of Object.entries(updates)) meta[key] = value
+  await writeMaterialMeta(meta)
+}
+
+async function renameMaterialMeta(kind, from, to) {
+  if (!from || !to || from === to) return
+  const meta = await readMaterialMeta()
+  const fromKey = materialMetaKey(kind, from)
+  const toKey = materialMetaKey(kind, to)
+  if (Object.hasOwn(meta, fromKey)) {
+    meta[toKey] = meta[fromKey]
+    delete meta[fromKey]
+    await writeMaterialMeta(meta)
+  }
 }
 
 function safeTextName(raw) {
@@ -677,9 +723,12 @@ async function handleUserdataTextDelete(req, res, url) {
     const allImgs = (await fs.promises.readdir(imgDir).catch(() => []))
       .filter((f) => USER_IMAGE_EXT.has(path.extname(f).toLowerCase()))
       .map((f) => ({ name: f, full: path.join(imgDir, f) }))
+    const removedMeta = [materialMetaKey('text', name)]
     for (const img of attachedImages(allImgs, label)) {
       await fs.promises.unlink(img.full).catch(() => {})
+      removedMeta.push(materialMetaKey('image', img.name))
     }
+    await updateMaterialMeta({}, removedMeta).catch(() => {})
     sendJson(res, 200, { ok: true, name })
   } catch (err) {
     json(res, 500, `删除失败：${err instanceof Error ? err.message : err}`)
@@ -709,6 +758,7 @@ async function handleUserdataImageDelete(req, res, url) {
         }
       } catch {}
     }
+    await updateMaterialMeta({}, [materialMetaKey('image', name)]).catch(() => {})
     sendJson(res, 200, { ok: true, name })
   } catch (err) {
     json(res, 500, `删除失败：${err instanceof Error ? err.message : err}`)
@@ -748,6 +798,7 @@ async function handleUserdataRename(req, res) {
         delete captions[fromName]
         await fs.promises.writeFile(path.join(USERDATA_DIR, 'captions.json'), JSON.stringify(captions, null, 2) + '\n', 'utf8')
       }
+      await renameMaterialMeta('image', fromName, toName).catch(() => {})
       return sendJson(res, 200, { ok: true, kind, name: toName, url: `/userdata/img/${encodeURIComponent(toName)}` })
     }
 
@@ -774,9 +825,13 @@ async function handleUserdataRename(req, res) {
       const stem = normLabel(img.name)
       const suffix = stem === normLabel(fromLabel) ? '' : stem.slice(normLabel(fromLabel).length) // '__2' 等
       const newImg = toLabel + suffix + path.extname(img.name)
-      if (newImg !== img.name) await fs.promises.rename(img.full, path.join(imgDir, newImg)).catch(() => {})
+      if (newImg !== img.name) {
+        await fs.promises.rename(img.full, path.join(imgDir, newImg)).catch(() => {})
+        await renameMaterialMeta('image', img.name, newImg).catch(() => {})
+      }
       renamed.push(newImg)
     }
+    await renameMaterialMeta('text', fromName, toName).catch(() => {})
     return sendJson(res, 200, {
       ok: true, kind, name: toName, label: toLabel,
       url: renamed[0] ? `/userdata/img/${encodeURIComponent(renamed[0])}` : null,
@@ -931,6 +986,26 @@ async function handleUserdataFetchUrl(req, res) {
     if (msg.includes('禁止') || msg.includes('解析失败') || msg.includes('内网')) return json(res, 400, msg)
     return json(res, 502, `拉取图片失败：${msg}`)
   }
+}
+
+async function handleUserdataMetaSave(req, res) {
+  let raw
+  try { raw = await readBody(req, 2 * 1024 * 1024) } catch { return json(res, 413, '请求体过大') }
+  let body
+  try { body = JSON.parse(raw.toString('utf8')) } catch { return json(res, 400, '无效的 JSON') }
+  const kind = body.kind === 'text' ? 'text' : 'image'
+  const name = kind === 'text' ? safeTextName(body.name) : safeUserName(body.name)
+  if (!name) return json(res, 400, '名称无效')
+  const originalText = typeof body.originalText === 'string' ? body.originalText.slice(0, 100000) : ''
+  const optimizedText = typeof body.optimizedText === 'string' ? body.optimizedText.slice(0, 100000) : ''
+  const key = materialMetaKey(kind, name)
+  if (!body.optimized && !originalText && !optimizedText) {
+    await updateMaterialMeta({}, [key])
+    return sendJson(res, 200, { ok: true, kind, name, optimized: false })
+  }
+  const optimizedAt = typeof body.optimizedAt === 'string' ? body.optimizedAt : new Date().toISOString()
+  await updateMaterialMeta({ [key]: { optimized: Boolean(body.optimized), originalText, optimizedText, optimizedAt } })
+  sendJson(res, 200, { ok: true, kind, name, optimized: Boolean(body.optimized), originalText, optimizedText, optimizedAt })
 }
 
 async function handleUserdataCaption(req, res) {
@@ -1113,6 +1188,10 @@ const server = http.createServer((req, res) => {
   if (p === '/userdata/caption') {
     if (req.method !== 'POST') return json(res, 405, 'Method Not Allowed')
     return void handleUserdataCaption(req, res)
+  }
+  if (p === '/userdata/meta') {
+    if (req.method !== 'POST') return json(res, 405, 'Method Not Allowed')
+    return void handleUserdataMetaSave(req, res)
   }
   if (p === '/userdata/rename') {
     if (req.method !== 'POST') return json(res, 405, 'Method Not Allowed')

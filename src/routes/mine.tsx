@@ -22,6 +22,10 @@ interface MineItem {
   imageNames?: string[]
   urls?: string[]
   caption: string
+  originalText?: string
+  optimizedText?: string
+  optimized?: boolean
+  optimizedAt?: string
   size: number
   mtime: string
 }
@@ -60,6 +64,8 @@ interface EditState {
   item: MineItem
   title: string
   text: string
+  originalText: string
+  optimized: boolean
   imageFiles: File[]
   removedImages: string[]
 }
@@ -71,6 +77,7 @@ function MinePage() {
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [sortOrder, setSortOrder] = useState<SortOrder>(() => localStorage.getItem('mine-sort-order') === 'asc' ? 'asc' : 'desc')
+  const [onlyOptimized, setOnlyOptimized] = useState(false)
   const [showImages, setShowImages] = useState(() => localStorage.getItem('mine-show-images') !== '0')
   const [added, setAdded] = useState<Set<string>>(new Set())
   const [edit, setEdit] = useState<EditState | null>(null)
@@ -101,14 +108,17 @@ function MinePage() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const matched = q ? items.filter((i) => `${i.name} ${i.label || ''} ${i.caption}`.toLowerCase().includes(q)) : items
+    let matched = q
+      ? items.filter((i) => `${i.name} ${i.label || ''} ${i.caption} ${i.originalText || ''} ${i.optimizedText || ''}`.toLowerCase().includes(q))
+      : items
+    if (onlyOptimized) matched = matched.filter((i) => i.optimized)
     return [...matched].sort((a, b) => {
       const ta = Date.parse(a.mtime) || 0
       const tb = Date.parse(b.mtime) || 0
       const diff = sortOrder === 'desc' ? tb - ta : ta - tb
       return diff || a.name.localeCompare(b.name, 'zh-CN')
     })
-  }, [items, query, sortOrder])
+  }, [items, query, sortOrder, onlyOptimized])
 
   const toggleSortOrder = () => {
     const next: SortOrder = sortOrder === 'desc' ? 'asc' : 'desc'
@@ -119,7 +129,17 @@ function MinePage() {
 
   // 统一的素材编辑：标题 + 文字 + 可选换图/加图
   const openEdit = (item: MineItem) => {
-    setEdit({ item, title: item.label || item.name.replace(/\.[^.]+$/, ''), text: item.caption, imageFiles: [], removedImages: [] })
+    const originalText = item.originalText || item.caption
+    const optimizedText = item.optimizedText || item.caption
+    setEdit({
+      item,
+      title: item.label || item.name.replace(/\.[^.]+$/, ''),
+      text: item.optimized ? optimizedText : item.caption,
+      originalText,
+      optimized: Boolean(item.optimized),
+      imageFiles: [],
+      removedImages: [],
+    })
   }
 
   const saveEdit = async () => {
@@ -202,6 +222,21 @@ function MinePage() {
         const o = (await r.json()) as { ok?: boolean; error?: { message?: string } }
         if (!r.ok || !o.ok) throw new Error(o.error?.message || '说明保存失败')
       }
+
+      // 4) 优化元数据：原词始终保留；caption/text 用优化版，便于直接生成。
+      const mr = await fetch('/userdata/meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: isText ? 'text' : 'image',
+          name: finalName,
+          optimized: edit.optimized,
+          originalText: edit.originalText,
+          optimizedText: textVal,
+        }),
+      })
+      const mo = (await mr.json()) as { ok?: boolean; error?: { message?: string } }
+      if (!mr.ok || !mo.ok) throw new Error(mo.error?.message || '优化标记保存失败')
 
       toast.success('已保存')
       setEdit(null)
@@ -304,6 +339,16 @@ function MinePage() {
           <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索文件名或文字" className="h-11 pl-9" />
         </div>
         <Button
+          variant={onlyOptimized ? 'default' : 'outline'}
+          size="sm"
+          className="h-11 shrink-0 px-3"
+          title="只看标记为已优化的素材"
+          onClick={() => setOnlyOptimized((v) => !v)}
+        >
+          <SparklesIcon className="size-4" />
+          只看已优化
+        </Button>
+        <Button
           variant="outline"
           size="sm"
           className="h-11 shrink-0 px-3"
@@ -346,6 +391,7 @@ function MinePage() {
                   <div className="relative aspect-square bg-muted/60">
                     <img src={item.url || undefined} alt={item.caption || item.label || item.name} loading="lazy" className="size-full object-contain" />
                     {isText && <span className="absolute top-1 left-1 rounded bg-primary/80 px-1.5 py-0.5 text-[10px] text-primary-foreground">图文{imgCount > 1 ? ` · ${imgCount}图` : ''}</span>}
+                    {item.optimized && <span className="absolute top-1 right-1 rounded bg-emerald-600/85 px-1.5 py-0.5 text-[10px] text-white">已优化</span>}
                     {!isText && <div className="absolute right-1 bottom-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">{formatSize(item.size)}</div>}
                   </div>
                 ) : (
@@ -360,6 +406,7 @@ function MinePage() {
                 <div className="space-y-2 p-2.5">
                   {!isText && <div className="line-clamp-2 min-h-8 text-xs" title={item.caption || item.name}>{item.caption || <span className="text-muted-foreground">{item.name}</span>}</div>}
                   {isText && hasImg && <div className="truncate text-xs font-medium">{item.label || item.name}</div>}
+                  {item.optimized && !hasImg && <span className="w-fit rounded bg-emerald-600/15 px-1.5 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-400">已优化</span>}
                   <div className="flex flex-wrap gap-1">
                     {(hasImg || isText) && (
                       <Button size="sm" className="flex-1 px-2" onClick={() => isText ? useText(item) : add(item)}>
@@ -408,6 +455,21 @@ function MinePage() {
                 <label className="mb-1.5 block text-sm font-medium">标题</label>
                 <Input value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} className="h-11" placeholder="给这条素材起个名字" />
                 <p className="mt-1 text-xs text-muted-foreground">图片项改名会同时改文件名；文字项改名会同时改配图名。</p>
+              </div>
+
+              {/* 已优化标记：保留原词，当前文字作为优化版 */}
+              <div className="flex items-center justify-between rounded-xl border bg-muted/20 p-3">
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-medium">
+                    <SparklesIcon className="size-4" />
+                    标记为已优化
+                  </div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">开启后保留原词，当前文字作为优化版；搜索可同时搜到两者。</p>
+                </div>
+                <Switch
+                  checked={edit.optimized}
+                  onCheckedChange={(v) => setEdit((prev) => prev ? { ...prev, optimized: v } : prev)}
+                />
               </div>
 
               {/* 图片 + 换图/加图 */}
@@ -470,8 +532,33 @@ function MinePage() {
               </div>
 
               {/* 文字 / 说明 */}
+              {edit.optimized && (
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label className="text-sm font-medium">原始关键词（保留）</label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => setEdit({ ...edit, text: edit.originalText })}
+                    >
+                      用原词覆盖当前
+                    </Button>
+                  </div>
+                  <textarea
+                    value={edit.originalText}
+                    readOnly
+                    rows={4}
+                    className="w-full resize-y rounded-lg border bg-muted/30 p-3 text-sm leading-relaxed text-muted-foreground"
+                  />
+                  <p className="mt-1 text-xs text-muted-foreground">原词只读保留；下方写优化版，不会覆盖原词。</p>
+                </div>
+              )}
               <div>
-                <label className="mb-1.5 block text-sm font-medium">{edit.item.kind === 'text' ? '文字内容' : '图片说明'}</label>
+                <label className="mb-1.5 block text-sm font-medium">
+                  {edit.optimized ? '优化后文字（用于提示词/搜索）' : edit.item.kind === 'text' ? '文字内容' : '图片说明'}
+                </label>
                 <textarea
                   value={edit.text}
                   onChange={(e) => setEdit({ ...edit, text: e.target.value })}
