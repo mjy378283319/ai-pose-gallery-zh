@@ -294,6 +294,7 @@ interface StudioContextValue {
   removeHistoryItem: (id: string) => void
   clearHistory: () => void
   migrateHistoryToNas: () => Promise<void>
+  startBatchTextGeneration: (lines: string[]) => Promise<void>
   updateHistoryTags: (id: string, tags: string[]) => void
   /** 用本地 ComfyUI 识图，从图片自动提取关键词；返回关键词数组 */
   extractKeywords: (imageSrc: string) => Promise<string[]>
@@ -887,6 +888,80 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     } finally { isGeneratingRef.current = false; setIsGenerating(false) }
   }
 
+  // 批量文生图：每行一个独立提示词，强制用「① 提示词直接生图」t2i 工作流，纯文字无需参考图。
+  // 走 ComfyUI（bridge / 本机 A3000m 均可），预检一次 + 每批 8 并发，结果逐张落 NAS。
+  const startBatchTextGeneration = async (lines: string[]) => {
+    const prompts = lines.map((s) => s.trim()).filter(Boolean)
+    if (!idbHydrated || isGeneratingRef.current) return
+    if (!prompts.length) { toast.error('请先输入至少一个提示词（每行一个）'); return }
+    if (activeTaskRef.current) { toast.error('存在待确认任务，请先恢复或明确停止跟踪'); return }
+    const total = Math.min(64, prompts.length)
+    const t2i = COMFYUI_WORKFLOW_TEMPLATES.zimage_int8_t2i
+    const batchConfig: ApiConfig = {
+      ...apiConfig,
+      activeProvider: 'comfyui',
+      comfyuiParams: {
+        ...apiConfig.comfyuiParams,
+        workflowPreset: 'zimage_int8_t2i',
+        workflowJson: JSON.stringify(t2i.workflow),
+        promptNodeId: t2i.defaults.promptNodeId,
+        portraitNodeId: 'none',
+        costumeNodeId: 'none',
+        poseNodeId: 'none',
+        stitchedNodeId: 'none',
+        randomizeSeed: true,
+        // 当前工作流的节点参数覆盖对 t2i 无意义，避免把别的节点值套进来
+        parameterOverrides: undefined,
+      },
+    }
+    const emptyRecipe: RecipeState = { portrait: null, costume: null, pose: null, workflowImages: {}, extraImages: [] }
+    isGeneratingRef.current = true
+    setIsGenerating(true)
+    setGeneratingModel('批量文生图')
+    setGenerationError('')
+    setGenerationProgress(null)
+    const controller = new AbortController()
+    trackingRef.current = controller
+    try {
+      const pCfg = batchConfig.providers.comfyui
+      const baseUrl = (pCfg.baseUrl.trim() || PROVIDER_META.comfyui.defaultBaseUrl).replace(/\/+$/, '')
+      const preflight = await prepareComfyGeneration({ config: batchConfig, baseUrl, apiKey: pCfg.apiKey.trim() })
+      controller.signal.throwIfAborted()
+      const BATCH_SIZE = 8
+      let done = 0
+      const failed: string[] = []
+      for (let start = 0; start < total; start += BATCH_SIZE) {
+        controller.signal.throwIfAborted()
+        const end = Math.min(start + BATCH_SIZE, total)
+        const jobs = Array.from({ length: end - start }, (_, offset) => {
+          const index = start + offset
+          const prompt = prompts[index]
+          return generateCharacterImage({
+            recipe: emptyRecipe, prompt, config: batchConfig, signal: controller.signal, preflight,
+            onProgress: (p) => setGenerationProgress({ ...p, message: `批量文生图 ${index + 1}/${total} · ${p.message}` }),
+          }).then(async (result) => {
+            await completeGeneration(result, { prompt, summary: `文生图 · ${prompt.slice(0, 40)}` }, controller.signal, { silent: true })
+            done++
+          }).catch((e) => {
+            failed.push(`${index + 1}: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`)
+          })
+        })
+        await Promise.all(jobs)
+        setGenerationProgress({ stage: 'running', message: `已完成 ${done}/${total} 张`, percent: done / total })
+      }
+      setGenerationProgress({ stage: 'running', message: `批量完成 ${done}/${total} 张`, percent: 1 })
+      toast.success(`批量文生图完成 ${done}/${total} 张，已存到 NAS`)
+      if (failed.length) toast.error(`失败 ${failed.length} 张：${failed.slice(0, 3).join(' / ')}`)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '调用失败'
+      setGenerationError(msg)
+      toast.error(msg.split('\n')[0])
+    } finally {
+      isGeneratingRef.current = false
+      setIsGenerating(false)
+    }
+  }
+
   return (
     <StudioContext.Provider
       value={{
@@ -936,6 +1011,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         removeHistoryItem,
         clearHistory,
         migrateHistoryToNas,
+        startBatchTextGeneration,
         updateHistoryTags,
         extractKeywords,
       }}

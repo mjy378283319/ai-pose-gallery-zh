@@ -19,6 +19,7 @@ import {
   KeyRoundIcon,
   LayoutGridIcon,
   LinkIcon,
+  ListPlusIcon,
   LoaderCircleIcon,
   PersonStandingIcon,
   ScanSearchIcon,
@@ -153,6 +154,7 @@ function StudioPage() {
     randomizeSlot,
     removeHistoryItem,
     clearHistory,
+    startBatchTextGeneration,
   } = useStudio()
   const [comparisonResult, setComparisonResult] = useState<GenerationHistoryItem | null>(null)
   const previewResult = history.find((item) => item.imageUrl === previewUrl)
@@ -177,6 +179,8 @@ function StudioPage() {
   const defaultPrompt = buildRecipePrompt(recipe, apiConfig.stylePreset, activeWorkflowImages)
   const prompt = customPrompt ?? defaultPrompt
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [showBatchText, setShowBatchText] = useState(false)
+  const [batchText, setBatchText] = useState('')
   const [extraUrlInput, setExtraUrlInput] = useState('')
   const [showUrlInput, setShowUrlInput] = useState(false)
   const [showHistoryPicker, setShowHistoryPicker] = useState(false)
@@ -1728,6 +1732,10 @@ function StudioPage() {
             className="@lg/section:grid-cols-1"
             actions={
               <div className="flex items-center gap-1.5">
+                <Button variant="outline" size="sm" onClick={() => setShowBatchText(true)} title="每行一个提示词，一次批量生成多张不同的图">
+                  <ListPlusIcon className="size-3.5" />
+                  批量文生图
+                </Button>
                 <Button variant="ghost" size="sm" onClick={() => setCustomPrompt(null)}>
                   <RotateCcwIcon className="size-3.5" />
                   重置
@@ -2072,6 +2080,43 @@ function StudioPage() {
             rows={18}
             className="font-mono text-xs leading-relaxed"
           />
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showBatchText} onOpenChange={(o) => !isGenerating && setShowBatchText(o)}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>批量文生图</DialogTitle>
+          </DialogHeader>
+          <p className="text-xs text-muted-foreground">
+            每行一个提示词，一次提交多张不同的图。强制使用「① 提示词直接生图」工作流，纯文字无需参考图；结果自动保存到 NAS。单次最多 64 行。
+          </p>
+          <Textarea
+            value={batchText}
+            onChange={(e) => setBatchText(e.target.value)}
+            rows={14}
+            className="font-mono text-xs leading-relaxed"
+            placeholder={'一只戴帽子的柴犬，写实摄影\n赛博朋克风格的东京夜景，霓虹灯\n白色瓷杯放在木桌上，柔和光线'}
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">共 {batchText.split('\n').map((s) => s.trim()).filter(Boolean).length} 条</span>
+            <div className="flex gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setBatchText('')}>清空</Button>
+              <Button
+                size="sm"
+                disabled={isGenerating || !batchText.trim()}
+                onClick={() => {
+                  const lines = batchText.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 64)
+                  if (!lines.length) return
+                  setShowBatchText(false)
+                  void startBatchTextGeneration(lines)
+                }}
+              >
+                <ListPlusIcon className="mr-1 size-3.5" />
+                开始批量生成
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </>
