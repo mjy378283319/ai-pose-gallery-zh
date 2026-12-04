@@ -60,7 +60,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: false
           build-args: |
-            # 纯数字递增构建号（如 128），不用 commit sha 或 1.2.3 语义化版本
-            APP_VERSION=${{ github.run_number }}
+            # 语义化版本号（major.minor.patch），升版本只改这里
+            APP_VERSION=1.0.0
           cache-from: type=gha
           cache-to: type=gha,mode=max
