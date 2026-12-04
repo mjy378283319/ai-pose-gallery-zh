@@ -27,12 +27,26 @@ B 房桌面控制台：`C:\ComfyUI-cu130\ComfyUI-Console.exe`。关窗口会同�
 ## 三、部署
 
 ```bash
-mkdir -p /mnt/user/appdata/ai-pose-gallery-zh
-cd /mnt/user/appdata/ai-pose-gallery-zh
+mkdir -p /mnt/sl/ai-pose-gallery-zh/userdata /mnt/sl/ai-pose-gallery-zh/assets
+cd /mnt/sl/ai-pose-gallery-zh
 curl -O https://raw.githubusercontent.com/mjy378283319/ai-pose-gallery-zh/main/docker-compose.yml
 curl -O https://raw.githubusercontent.com/mjy378283319/ai-pose-gallery-zh/main/.env.example
 cp .env.example .env
 # 编辑 .env：设置 APP_PASSWORD 与 BRIDGE_TOKEN
+```
+
+**首次从旧镜像迁移图库素材**（一次性；旧镜像仍内置 data/thumbs/img）：
+
+```bash
+docker cp <旧容器ID>:/app/data   /mnt/sl/ai-pose-gallery-zh/assets/
+docker cp <旧容器ID>:/app/thumbs /mnt/sl/ai-pose-gallery-zh/assets/
+docker cp <旧容器ID>:/app/img    /mnt/sl/ai-pose-gallery-zh/assets/
+# 核对：img 6011、thumbs 6011、data 至少含 6 个 *-zh.json
+```
+
+然后拉新镜像重建：
+
+```bash
 docker compose pull
 docker compose up -d
 ```
@@ -51,8 +65,19 @@ APP_PASSWORD=<强密码>              # 公网必填，否则接口裸奔
 BRIDGE_TOKEN=<强随机字符串>        # B 房桌面控制台内填同一个值
 COMFYUI_URL=                       # 留空；B 房走 bridge，不用直连地址
 COMFY_BASE_URL=/comfy              # 不要改
-USERDATA_DIR=/mnt/user/appdata/ai-pose-gallery-zh/userdata
+USERDATA_DIR=/mnt/sl/ai-pose-gallery-zh/userdata
+ASSETS_DIR=/mnt/sl/ai-pose-gallery-zh/assets   # 图库素材只读卷，镜像已不再打包
 ```
+
+图库素材后续增量更新（只传变化文件）：
+
+```bash
+rsync -av --checksum --delete <更新源>/data/   /mnt/sl/ai-pose-gallery-zh/assets/data/
+rsync -av --checksum --delete <更新源>/thumbs/ /mnt/sl/ai-pose-gallery-zh/assets/thumbs/
+rsync -av --checksum --delete <更新源>/img/    /mnt/sl/ai-pose-gallery-zh/assets/img/
+```
+
+`/data/*.json` 已设为 `no-cache` + ETag，浏览器刷新即可看到更新；`/thumbs`、`/img` 长缓存但按 mtime+size 校验，改图后自动失效。
 
 改 `BRIDGE_TOKEN` / `APP_PASSWORD` 后需重建容器并同步 B 房 exe 源码后重新打包。
 

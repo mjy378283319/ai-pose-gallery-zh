@@ -2,7 +2,7 @@
  * NAS/Docker 运行时：静态站点 + 同源代理
  *
  *  - /                     静态前端（dist/）+ SPA fallback
- *  - /data /thumbs /img    图库静态资源（镜像内，或挂载卷）
+ *  - /data /thumbs /img    图库静态资源（ASSETS_DIR 挂载卷；未配置时回落镜像内）
  *  - /api/proxy            云端 AI 接口 CORS 转发（白名单）
  *  - /comfy/*              ComfyUI 反向代理（HTTP + WebSocket），去掉 Origin
  *                          让浏览器以为 ComfyUI 与本站同源，从而可以
@@ -17,6 +17,7 @@
  *   COMFY_BASE_URL          注入浏览器的 ComfyUI Base URL，默认 /comfy
  *   PROXY_ALLOWED_ORIGINS  /api/proxy 额外放行域名，逗号/分号/空白分隔
  *   USERDATA_DIR            用户素材挂载目录，默认 /app/userdata
+ *   ASSETS_DIR              图库资源挂载目录，默认镜像内 ROOT；外挂时 /app/assets
  */
 import http from 'node:http'
 import https from 'node:https'
@@ -31,6 +32,8 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT || 8080)
 const COMFY_BASE_URL = process.env.COMFY_BASE_URL || '/comfy'
 const USERDATA_DIR = path.resolve(process.env.USERDATA_DIR || path.join(ROOT, 'userdata'))
+// 图库资源目录：外挂 NAS 只读卷时设 ASSETS_DIR=/app/assets；未配置则回落镜像内 ROOT（兼容旧镜像）
+const ASSETS_DIR = path.resolve(process.env.ASSETS_DIR || ROOT)
 // 生成图独立目录：与素材分开，避免素材列表被生成图淹没；真实路径 = 挂载卷/userdata/generated
 const GENERATED_DIR = () => path.join(USERDATA_DIR, 'generated')
 const GENERATED_INDEX = () => path.join(GENERATED_DIR(), 'index.json')
@@ -1220,9 +1223,9 @@ function handleStatic(req, res, pathname) {
     return serveIndex(res)
   }
   const roots = [
-    ['/data/', path.join(ROOT, 'data')],
-    ['/thumbs/', path.join(ROOT, 'thumbs')],
-    ['/img/', path.join(ROOT, 'img')],
+    ['/data/', path.join(ASSETS_DIR, 'data')],
+    ['/thumbs/', path.join(ASSETS_DIR, 'thumbs')],
+    ['/img/', path.join(ASSETS_DIR, 'img')],
   ]
   for (const [prefix, base] of roots) {
     if (decoded.startsWith(prefix)) {
@@ -1230,11 +1233,22 @@ function handleStatic(req, res, pathname) {
       if (!file) return json(res, 403, 'Forbidden')
       return fs.stat(file, (err, stat) => {
         if (err || !stat.isFile()) return json(res, 404, 'Not found')
-        res.writeHead(200, {
+        // 以 mtime+size 生成弱 ETag：素材增量更新后 URL 不变也能让浏览器/CDN 重新校验
+        const etag = `W/"${Math.floor(stat.mtimeMs)}-${stat.size}"`
+        const headers = {
           'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
           'Content-Length': stat.size,
-          'Cache-Control': 'public, max-age=86400',
-        })
+          ETag: etag,
+          'Last-Modified': stat.mtime.toUTCString(),
+          // JSON 目录必须较短缓存，否则改了素材前端 staleTime=Infinity + 长缓存看不到
+          'Cache-Control': decoded.startsWith('/data/') ? 'no-cache' : 'public, max-age=86400, stale-while-revalidate=604800',
+        }
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { ETag: etag, 'Cache-Control': headers['Cache-Control'] })
+          return res.end()
+        }
+        res.writeHead(200, headers)
+        if (req.method === 'HEAD') return res.end()
         fs.createReadStream(file).pipe(res)
       })
     }
@@ -1274,7 +1288,7 @@ const server = http.createServer((req, res) => {
   const p = url.pathname
   if (p === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-    res.end(JSON.stringify({ ok: true, comfyui: remoteDirectEnabled ? upstreamOrigin : '', comfyTarget, comfyLocal: localComfy.origin, comfyBaseUrl: COMFY_BASE_URL, userdata: USERDATA_DIR, version: process.env.APP_VERSION || 'dev' }))
+    res.end(JSON.stringify({ ok: true, comfyui: remoteDirectEnabled ? upstreamOrigin : '', comfyTarget, comfyLocal: localComfy.origin, comfyBaseUrl: COMFY_BASE_URL, userdata: USERDATA_DIR, assets: ASSETS_DIR, version: process.env.APP_VERSION || 'dev' }))
     return
   }
   // 登录接口本身必须匿名可达

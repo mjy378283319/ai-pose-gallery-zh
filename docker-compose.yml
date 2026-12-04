@@ -21,11 +21,15 @@ services:
       TZ: "${TZ:-Asia/Shanghai}"
       # 用户自有素材挂载点（只读使用；目录本身由宿主机提供）
       USERDATA_DIR: "/app/userdata"
+      # 内置图库资源目录（姿势/服装/人像）；镜像不再打包，必须挂到 NAS 只读卷
+      ASSETS_DIR: "/app/assets"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       # 你自己的图片 + 文字放这里，可写（网页可直接上传），更新镜像不丢失
       - "${USERDATA_DIR:-./userdata}:/app/userdata:rw"
+      # 内置图库资源（data/thumbs/img），只读挂载；首次使用需 docker cp 从旧镜像拷出
+      - "${ASSETS_DIR:-./assets}:/app/assets:ro"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s

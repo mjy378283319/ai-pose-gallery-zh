@@ -16,6 +16,11 @@ services:
       BRIDGE_TOKEN: "${BRIDGE_TOKEN:-}"
       COMFY_BASE_URL: "${COMFY_BASE_URL:-/comfy}"
       PROXY_ALLOWED_ORIGINS: "${PROXY_ALLOWED_ORIGINS:-}"
+      USERDATA_DIR: "/app/userdata"
+      ASSETS_DIR: "/app/assets"
       TZ: "${TZ:-Asia/Shanghai}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes:
+      - "${USERDATA_DIR:-./userdata}:/app/userdata:rw"
+      - "${ASSETS_DIR:-./assets}:/app/assets:ro"
