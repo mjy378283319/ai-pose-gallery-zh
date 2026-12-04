@@ -91,6 +91,7 @@ function MinePage() {
   // 批量选词模式：开启后点素材卡片即选中，选满后一键批量文生图
   const [batchPickMode, setBatchPickMode] = useState(false)
   const [batchPicked, setBatchPicked] = useState<Set<string>>(new Set())
+  const [batchPickCopies, setBatchPickCopies] = useState(1)
 
   const pickablePrompts = useMemo(() => items
     .filter((item) => (item.kind === 'text' || (item.caption && !item.url)))
@@ -113,8 +114,8 @@ function MinePage() {
   const runPickedBatch = () => {
     const prompts = pickablePrompts.filter((x) => batchPicked.has(x.name)).map((x) => x.text)
     if (!prompts.length) return toast.info('先点选要生成的提示词')
-    void startBatchTextGeneration(prompts)
-    toast.success(`已提交 ${prompts.length} 张，去合成台看进度`)
+    void startBatchTextGeneration(prompts, batchPickCopies)
+    toast.success(`已提交 ${Math.min(128, prompts.length * batchPickCopies)} 张，去合成台看进度`)
     setBatchPickMode(false)
     setBatchPicked(new Set())
   }
@@ -455,12 +456,17 @@ function MinePage() {
           <span className="text-xs text-foreground">
             批量选词已开启：点下方文字素材卡片即选中（已选 <strong className="text-primary">{batchPicked.size}</strong> 条）
           </span>
-          <div className="ml-auto flex gap-1.5">
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-muted-foreground">每条</span>
+            {[1, 2, 4, 8].map((n) => (
+              <Button key={n} size="sm" variant={batchPickCopies === n ? 'default' : 'outline'} onClick={() => setBatchPickCopies(n)}>{n}</Button>
+            ))}
+            <span className="mr-1 text-[11px] text-muted-foreground">份</span>
             <Button size="sm" variant="ghost" onClick={() => setBatchPicked(new Set())}>清空</Button>
             <Button size="sm" variant="outline" onClick={() => setBatchPicked(new Set(pickablePrompts.map((x) => x.name)))}>全选（{pickablePrompts.length}）</Button>
             <Button size="sm" disabled={isGenerating || batchPicked.size === 0} onClick={runPickedBatch}>
               <ListPlusIcon className="mr-1 size-3.5" />
-              批量生成 {batchPicked.size} 张
+              批量生成 {Math.min(128, batchPicked.size * batchPickCopies)} 张
             </Button>
           </div>
         </div>

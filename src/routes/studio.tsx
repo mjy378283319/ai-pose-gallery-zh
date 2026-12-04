@@ -184,6 +184,7 @@ function StudioPage() {
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [showBatchText, setShowBatchText] = useState(false)
   const [batchText, setBatchText] = useState('')
+  const [batchCopies, setBatchCopies] = useState(1)
   const [showBatchMine, setShowBatchMine] = useState(false)
   const [batchMineLoading, setBatchMineLoading] = useState(false)
   const [extraUrlInput, setExtraUrlInput] = useState('')
@@ -2181,8 +2182,18 @@ function StudioPage() {
             className="font-mono text-xs leading-relaxed"
             placeholder={'一只戴帽子的柴犬，写实摄影\n赛博朋克风格的东京夜景，霓虹灯\n白色瓷杯放在木桌上，柔和光线'}
           />
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-muted-foreground">共 {batchText.split('\n').map((s) => s.trim()).filter(Boolean).length} 条</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">
+              共 {batchText.split('\n').map((s) => s.trim()).filter(Boolean).length} 条提示词 × {batchCopies} 份 ={' '}
+              <strong className="text-primary">{Math.min(128, batchText.split('\n').map((s) => s.trim()).filter(Boolean).length * batchCopies)}</strong> 张（上限 128）
+            </span>
+            <div className="flex items-center gap-1">
+              <span className="mr-1 text-[11px] text-muted-foreground">每条生成</span>
+              {[1, 2, 4, 8].map((n) => (
+                <Button key={n} size="sm" variant={batchCopies === n ? 'default' : 'outline'} onClick={() => setBatchCopies(n)}>{n}</Button>
+              ))}
+              <span className="ml-1 text-[11px] text-muted-foreground">份</span>
+            </div>
             <div className="flex gap-2">
               <Button variant="ghost" size="sm" onClick={() => setBatchText('')}>清空</Button>
               <Button
@@ -2192,7 +2203,7 @@ function StudioPage() {
                   const lines = batchText.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 64)
                   if (!lines.length) return
                   setShowBatchText(false)
-                  void startBatchTextGeneration(lines)
+                  void startBatchTextGeneration(lines, batchCopies)
                 }}
               >
                 <ListPlusIcon className="mr-1 size-3.5" />

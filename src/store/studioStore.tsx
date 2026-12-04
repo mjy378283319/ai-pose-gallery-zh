@@ -294,7 +294,7 @@ interface StudioContextValue {
   removeHistoryItem: (id: string) => void
   clearHistory: () => void
   migrateHistoryToNas: () => Promise<void>
-  startBatchTextGeneration: (lines: string[]) => Promise<void>
+  startBatchTextGeneration: (lines: string[], copies?: number) => Promise<void>
   updateHistoryTags: (id: string, tags: string[]) => void
   /** 用本地 ComfyUI 识图，从图片自动提取关键词；返回关键词数组 */
   extractKeywords: (imageSrc: string) => Promise<string[]>
@@ -890,12 +890,21 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   // 批量文生图：每行一个独立提示词，强制用「① 提示词直接生图」t2i 工作流，纯文字无需参考图。
   // 走 ComfyUI（bridge / 本机 A3000m 均可），预检一次 + 每批 8 并发，结果逐张落 NAS。
-  const startBatchTextGeneration = async (lines: string[]) => {
+  const startBatchTextGeneration = async (lines: string[], copies = 1) => {
     const prompts = lines.map((s) => s.trim()).filter(Boolean)
     if (!idbHydrated || isGeneratingRef.current) return
     if (!prompts.length) { toast.error('请先输入至少一个提示词（每行一个）'); return }
     if (activeTaskRef.current) { toast.error('存在待确认任务，请先恢复或明确停止跟踪'); return }
-    const total = Math.min(64, prompts.length)
+    const perPrompt = Math.min(32, Math.max(1, Math.trunc(copies) || 1))
+    // 每条提示词展开 perPrompt 份（独立 seed）；总张数上限 128，避免打爆队列
+    const MAX_TOTAL = 128
+    const tasks: Array<{ prompt: string; label: string }> = []
+    for (const p of prompts.slice(0, 64)) {
+      for (let c = 0; c < perPrompt && tasks.length < MAX_TOTAL; c++) {
+        tasks.push({ prompt: p, label: perPrompt > 1 ? `文生图 · ${p.slice(0, 40)} · 第${c + 1}份` : `文生图 · ${p.slice(0, 40)}` })
+      }
+    }
+    const total = tasks.length
     const t2i = COMFYUI_WORKFLOW_TEMPLATES.zimage_int8_t2i
     const batchConfig: ApiConfig = {
       ...apiConfig,
@@ -935,12 +944,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         const end = Math.min(start + BATCH_SIZE, total)
         const jobs = Array.from({ length: end - start }, (_, offset) => {
           const index = start + offset
-          const prompt = prompts[index]
+          const task = tasks[index]
           return generateCharacterImage({
-            recipe: emptyRecipe, prompt, config: batchConfig, signal: controller.signal, preflight,
+            recipe: emptyRecipe, prompt: task.prompt, config: batchConfig, signal: controller.signal, preflight,
             onProgress: (p) => setGenerationProgress({ ...p, message: `批量文生图 ${index + 1}/${total} · ${p.message}` }),
           }).then(async (result) => {
-            await completeGeneration(result, { prompt, summary: `文生图 · ${prompt.slice(0, 40)}` }, controller.signal, { silent: true })
+            await completeGeneration(result, { prompt: task.prompt, summary: task.label }, controller.signal, { silent: true })
             done++
           }).catch((e) => {
             failed.push(`${index + 1}: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`)
