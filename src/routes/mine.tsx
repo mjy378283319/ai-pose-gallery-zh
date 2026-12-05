@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClockIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderOpenIcon, ListPlusIcon, LoaderCircleIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, SparklesIcon, Trash2Icon, XIcon } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -61,6 +61,31 @@ async function dataUrlToFile(dataUrl: string, nameHint: string): Promise<File> {
   return new File([blob], `${nameHint}.${ext}`, { type: blob.type || 'image/png' })
 }
 
+// 网页图片网址 → 服务端代理下载 → File（浏览器跨域取不到二进制）
+async function urlToFile(url: string): Promise<File> {
+  const res = await fetch('/userdata/fetch-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  })
+  const out = (await res.json()) as { ok?: boolean; name?: string; data?: string; error?: { message?: string } }
+  if (!res.ok || !out.ok || !out.data || !out.name) throw new Error(out.error?.message || '拉取图片失败')
+  const ext = out.name.split('.').pop()?.toLowerCase() || 'png'
+  const mime = `image/${ext === 'jpg' ? 'jpeg' : ext}`
+  return dataUrlToFile(`data:${mime};base64,${out.data}`, out.name.replace(/\.[^.]+$/, ''))
+}
+
+// 从拖拽事件中提取网页图片 URL
+function droppedImageUrl(dt: DataTransfer): string {
+  const uri = dt.getData('text/uri-list') || dt.getData('text/plain') || ''
+  const first = uri.split('\n').map((s) => s.trim()).find((s) => /^https?:\/\//i.test(s))
+  if (first) return first
+  const html = dt.getData('text/html') || ''
+  const m = /<img[^>]+src=["']([^"']+)["']/i.exec(html)
+  if (m && /^https?:\/\//i.test(m[1])) return m[1]
+  return ''
+}
+
 // 编辑弹窗状态：item=正在编辑的素材；imageFiles=新加的图片；removedImages=要删除的旧配图
 interface EditState {
   item: MineItem
@@ -84,6 +109,8 @@ function MinePage() {
   const [added, setAdded] = useState<Set<string>>(new Set())
   const [edit, setEdit] = useState<EditState | null>(null)
   const [savingEdit, setSavingEdit] = useState(false)
+  const [editUrl, setEditUrl] = useState('')
+  const [addingEditUrl, setAddingEditUrl] = useState(false)
   // 批量添加关键词：每行一个，逐条保存为文字素材
   const [showBatchAdd, setShowBatchAdd] = useState(false)
   const [batchLines, setBatchLines] = useState('')
@@ -328,6 +355,24 @@ function MinePage() {
       toast.success('已选为配图，保存后生效')
     } catch {
       toast.error('读取生成图失败')
+    }
+  }
+
+  // 编辑弹窗：贴网页图片 URL 或把网页图片拖进来，服务端代理下载后作为新配图
+  const addEditUrlImage = async (raw: string) => {
+    const url = raw.trim()
+    if (!/^https?:\/\//i.test(url)) return toast.error('请粘贴 http/https 开头的图片网址')
+    if (!edit) return
+    setAddingEditUrl(true)
+    try {
+      const file = await urlToFile(url)
+      setEdit((prev) => prev ? { ...prev, imageFiles: prev.item.kind === 'text' ? [...prev.imageFiles, file] : [file] } : prev)
+      setEditUrl('')
+      toast.success('已拉取图片，保存后生效')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '拉取图片失败')
+    } finally {
+      setAddingEditUrl(false)
     }
   }
 
@@ -611,7 +656,21 @@ function MinePage() {
               <div>
                 <label className="mb-1.5 block text-sm font-medium">{edit.item.kind === 'text' ? '配图（可选，不限张数）' : '图片'}</label>
                 <div className="grid gap-3 sm:grid-cols-[200px_minmax(0,1fr)]">
-                  <div className="flex min-h-36 items-center justify-center overflow-hidden rounded-xl border bg-muted/30">
+                  <div
+                    className="flex min-h-36 items-center justify-center overflow-hidden rounded-xl border bg-muted/30"
+                    onDragOver={(e: DragEvent<HTMLDivElement>) => { if (e.dataTransfer.types.includes('text/uri-list') || e.dataTransfer.types.includes('text/html') || e.dataTransfer.types.includes('Files')) e.preventDefault() }}
+                    onDrop={(e: DragEvent<HTMLDivElement>) => {
+                      const file = Array.from(e.dataTransfer.files || []).find((f) => f.type.startsWith('image/'))
+                      if (file) {
+                        e.preventDefault()
+                        setEdit((prev) => prev ? { ...prev, imageFiles: prev.item.kind === 'text' ? [...prev.imageFiles, file] : [file] } : prev)
+                        toast.success('已添加图片，保存后生效')
+                        return
+                      }
+                      const url = droppedImageUrl(e.dataTransfer)
+                      if (url) { e.preventDefault(); void addEditUrlImage(url) }
+                    }}
+                  >
                     {edit.item.kind === 'text' ? (
                       <span className="p-3 text-center text-xs text-muted-foreground">
                         {edit.item.url ? `${(edit.item.imageNames?.length || 1)} 张现有配图\n（下方管理）` : '暂无配图'}
@@ -637,11 +696,24 @@ function MinePage() {
                       }}
                       className="block w-full text-xs text-muted-foreground file:mr-2 file:rounded-lg file:border-0 file:bg-secondary file:px-3 file:py-2 file:text-xs"
                     />
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        value={editUrl}
+                        onChange={(e) => setEditUrl(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') void addEditUrlImage(editUrl) }}
+                        placeholder="粘贴网页图片网址"
+                        className="h-8 flex-1 text-xs"
+                      />
+                      <Button type="button" size="sm" variant="outline" disabled={addingEditUrl || !editUrl.trim()} onClick={() => void addEditUrlImage(editUrl)}>
+                        {addingEditUrl ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <PlusIcon className="size-3.5" />}
+                        加图
+                      </Button>
+                    </div>
                     <Button type="button" size="sm" variant="outline" onClick={() => setPickerFor('edit')}>
                       <SparklesIcon className="size-3.5" />
                       从生成记录选图（可多次选）
                     </Button>
-                    <p className="text-xs text-muted-foreground">{edit.item.kind === 'text' ? '可多选/多次添加，保存后一起入库；点 × 移除旧图或新加图。' : '可上传本地图片替换当前图片（保存后生效）。'}</p>
+                    <p className="text-xs text-muted-foreground">{edit.item.kind === 'text' ? '可上传/贴网址/拖入网页图片/从生成记录选图，多次添加，保存后一起入库；点 × 移除旧图或新加图。' : '可上传本地图片、贴网页图片网址或拖入网页图片替换当前图片（保存后生效）。'}</p>
                   </div>
                 </div>
                 {edit.item.kind === 'text' && (
