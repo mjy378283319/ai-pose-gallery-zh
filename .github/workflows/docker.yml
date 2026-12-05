@@ -51,6 +51,12 @@ jobs:
             type=raw,value=latest
             type=sha,format=short
 
+      # 版本号自动递增：run 72 = 1.0.0，此后每构建一次 patch +1。
+      # 若因取消/手动触发导致跳号，改下面算式里的 72 即可重新对齐。
+      - name: Compute app version
+        id: version
+        run: echo "value=1.0.$(( ${{ github.run_number }} - 72 ))" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
@@ -60,7 +66,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: false
           build-args: |
-            # 语义化版本号（major.minor.patch），升版本只改这里
-            APP_VERSION=1.0.0
+            APP_VERSION=${{ steps.version.outputs.value }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
