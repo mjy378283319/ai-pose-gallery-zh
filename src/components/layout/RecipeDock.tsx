@@ -11,7 +11,7 @@ import { useStudio } from '@/store/studioStore'
 
 export function RecipeDock() {
   const { pathname } = useLocation()
-  const { recipe, apiConfig, isGenerating, setPortrait, setCostume, setPose, toggleRecipePoseDepth, clearRecipe, randomizeRecipe, startGeneration, updateApiConfig } = useStudio()
+  const { recipe, apiConfig, isGenerating, batchProgress, setPortrait, setCostume, setPose, toggleRecipePoseDepth, clearRecipe, randomizeRecipe, startGeneration, updateApiConfig } = useStudio()
   const qc = useQueryClient()
   const extraCount = (recipe.extraImages || []).length
   const workflowImages = apiConfig.activeProvider === 'comfyui' && recipe.workflowImagesIdentity === workflowIdentity(apiConfig.comfyuiParams.workflowJson) ? Object.values(recipe.workflowImages || {}) : []
@@ -155,52 +155,67 @@ export function RecipeDock() {
             <DicesIcon className="size-3" />
             随机
           </Button>
-          <div className="flex items-center gap-0.5 rounded-lg border bg-background/60 p-0.5" title="生成数量">
-            {[1, 2, 4, 8, 16, 32].map((n) => (
-              <button
-                key={n}
-                type="button"
-                onClick={() => updateApiConfig({ imageCount: n })}
-                className={`h-6 min-w-6 rounded px-1 text-[10px] font-medium transition-colors ${
-                  (apiConfig.imageCount || 1) === n
-                    ? 'bg-primary text-primary-foreground'
-                    : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-                }`}
-              >
-                {n}
-              </button>
-            ))}
-          </div>
-          {count > 0 && (
+          {batchProgress ? (
+            <div className="flex items-center gap-2 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1" title="批量文生图进度">
+              <LoaderCircleIcon className="size-3.5 animate-spin text-primary" />
+              <span className="text-[11px] text-muted-foreground">批量</span>
+              <span className="text-sm font-semibold tabular-nums text-primary">{batchProgress.done}</span>
+              <span className="text-[11px] text-muted-foreground">/ {batchProgress.total}</span>
+              <span className="h-1.5 w-14 overflow-hidden rounded-full bg-muted">
+                <span className="block h-full rounded-full bg-primary transition-all" style={{ width: `${Math.round(batchProgress.done / Math.max(1, batchProgress.total) * 100)}%` }} />
+              </span>
+              {batchProgress.failed > 0 && <span className="text-[11px] text-destructive">失败 {batchProgress.failed}</span>}
+            </div>
+          ) : (
             <>
-              <Button variant="outline" size="sm" className="h-8 px-2.5 text-xs" aria-label="复制提示词" onClick={handleCopyPrompt}>
-                <CopyIcon className="size-3" />
-                <span className="hidden md:inline">复制词</span>
-              </Button>
-              <Button variant="ghost" size="icon" className="size-8" aria-label="清空参考图" onClick={clearRecipe}>
-                <Trash2Icon className="size-3" />
+              <div className="flex items-center gap-0.5 rounded-lg border bg-background/60 p-0.5" title="生成数量">
+                {[1, 2, 4, 8, 16, 32].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => updateApiConfig({ imageCount: n })}
+                    className={`h-6 min-w-6 rounded px-1 text-[10px] font-medium transition-colors ${
+                      (apiConfig.imageCount || 1) === n
+                        ? 'bg-primary text-primary-foreground'
+                        : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+              {count > 0 && (
+                <>
+                  <Button variant="outline" size="sm" className="h-8 px-2.5 text-xs" aria-label="复制提示词" onClick={handleCopyPrompt}>
+                    <CopyIcon className="size-3" />
+                    <span className="hidden md:inline">复制词</span>
+                  </Button>
+                  <Button variant="ghost" size="icon" className="size-8" aria-label="清空参考图" onClick={clearRecipe}>
+                    <Trash2Icon className="size-3" />
+                  </Button>
+                </>
+              )}
+              <Button
+                size="sm"
+                className="h-8 px-3 text-xs"
+                disabled={isGenerating}
+                onClick={() => void startGeneration()}
+                title="直接开始生成，无需跳转到合成台"
+              >
+                {isGenerating ? (
+                  <>
+                    <LoaderCircleIcon className="size-3 animate-spin" />
+                    生成中…
+                  </>
+                ) : (
+                  <>
+                    <SparklesIcon className="size-3" />
+                    合成 ({count})
+                  </>
+                )}
               </Button>
             </>
           )}
-          <Button
-            size="sm"
-            className="h-8 px-3 text-xs"
-            disabled={isGenerating}
-            onClick={() => void startGeneration()}
-            title="直接开始生成，无需跳转到合成台"
-          >
-            {isGenerating ? (
-              <>
-                <LoaderCircleIcon className="size-3 animate-spin" />
-                生成中…
-              </>
-            ) : (
-              <>
-                <SparklesIcon className="size-3" />
-                合成 ({count})
-              </>
-            )}
-          </Button>
         </div>
       </div>
     </div>

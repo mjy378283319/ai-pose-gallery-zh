@@ -258,7 +258,7 @@ function StudioPage() {
       const flat = text.split('\n').map((s) => s.trim()).filter(Boolean).join(' ')
       if (flat && !lines.includes(flat)) lines.push(flat)
     }
-    setBatchText(lines.slice(0, 64).join('\n'))
+    setBatchText(lines.slice(0, 512).join('\n'))
   }
 
   const minePickerImages = useMemo(() => minePickItems.flatMap((item) => {
@@ -2132,7 +2132,7 @@ function StudioPage() {
             <DialogTitle>批量文生图</DialogTitle>
           </DialogHeader>
           <p className="text-xs text-muted-foreground">
-            每行一个提示词，一次提交多张不同的图。强制使用「① 提示词直接生图」工作流，纯文字无需参考图；结果自动保存到 NAS。单次最多 64 行。
+            每行一个提示词，一次提交多张不同的图。强制使用「① 提示词直接生图」工作流，纯文字无需参考图；结果自动保存到 NAS。单次最多 512 行 × 份数，总上限 1000 张，按每批 8 张分批提交，可在顶部/底部悬浮栏看进度。
           </p>
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => setShowBatchMine((s) => !s)}>
@@ -2185,7 +2185,7 @@ function StudioPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground">
               共 {batchText.split('\n').map((s) => s.trim()).filter(Boolean).length} 条提示词 × {batchCopies} 份 ={' '}
-              <strong className="text-primary">{Math.min(128, batchText.split('\n').map((s) => s.trim()).filter(Boolean).length * batchCopies)}</strong> 张（上限 128）
+              <strong className="text-primary">{Math.min(1000, batchText.split('\n').map((s) => s.trim()).filter(Boolean).length * batchCopies)}</strong> 张（上限 1000）
             </span>
             <div className="flex items-center gap-1">
               <span className="mr-1 text-[11px] text-muted-foreground">每条生成</span>
@@ -2200,7 +2200,7 @@ function StudioPage() {
                 size="sm"
                 disabled={isGenerating || !batchText.trim()}
                 onClick={() => {
-                  const lines = batchText.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 64)
+                  const lines = batchText.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 512)
                   if (!lines.length) return
                   setShowBatchText(false)
                   void startBatchTextGeneration(lines, batchCopies)

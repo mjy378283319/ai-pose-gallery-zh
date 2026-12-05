@@ -267,6 +267,8 @@ interface StudioContextValue {
   isGenerating: boolean
   generatingModel: string
   generationProgress: GenerationProgress | null
+  /** 批量生成进度：done/total 为张数，仅批量任务期间非空 */
+  batchProgress: { done: number; total: number; failed: number } | null
   generationError: string
   startGeneration: (overridePrompt?: string) => Promise<void>
   refreshStitchPreview: () => Promise<void>
@@ -368,6 +370,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [isGenerating, setIsGenerating] = useState(false)
   const [generatingModel, setGeneratingModel] = useState('')
   const [generationProgress, setGenerationProgress] = useState<GenerationProgress | null>(null)
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; failed: number } | null>(null)
   const [generationError, setGenerationError] = useState('')
   const isGeneratingRef = useRef(false)
   const [activeTask, setActiveTask] = useState<ActiveTask | null>(null)
@@ -896,15 +899,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (!prompts.length) { toast.error('请先输入至少一个提示词（每行一个）'); return }
     if (activeTaskRef.current) { toast.error('存在待确认任务，请先恢复或明确停止跟踪'); return }
     const perPrompt = Math.min(32, Math.max(1, Math.trunc(copies) || 1))
-    // 每条提示词展开 perPrompt 份（独立 seed）；总张数上限 128，避免打爆队列
-    const MAX_TOTAL = 128
+    // 每条提示词展开 perPrompt 份（独立 seed）。总上限 1000，按 BATCH_SIZE=8 分批提交，
+    // 不一次压进 ComfyUI 队列，长时间任务可随时停；上限仅为防止误操作提交海量任务。
+    const MAX_TOTAL = 1000
     const tasks: Array<{ prompt: string; label: string }> = []
-    for (const p of prompts.slice(0, 64)) {
+    for (const p of prompts.slice(0, 512)) {
       for (let c = 0; c < perPrompt && tasks.length < MAX_TOTAL; c++) {
         tasks.push({ prompt: p, label: perPrompt > 1 ? `文生图 · ${p.slice(0, 40)} · 第${c + 1}份` : `文生图 · ${p.slice(0, 40)}` })
       }
     }
     const total = tasks.length
+    setBatchProgress({ done: 0, total, failed: 0 })
     const t2i = COMFYUI_WORKFLOW_TEMPLATES.zimage_int8_t2i
     const batchConfig: ApiConfig = {
       ...apiConfig,
@@ -951,8 +956,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           }).then(async (result) => {
             await completeGeneration(result, { prompt: task.prompt, summary: task.label }, controller.signal, { silent: true })
             done++
+            setBatchProgress({ done, total, failed: failed.length })
           }).catch((e) => {
             failed.push(`${index + 1}: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`)
+            setBatchProgress({ done, total, failed: failed.length })
           })
         })
         await Promise.all(jobs)
@@ -968,6 +975,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     } finally {
       isGeneratingRef.current = false
       setIsGenerating(false)
+      setBatchProgress(null)
     }
   }
 
@@ -993,6 +1001,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         isGenerating,
         generatingModel,
         generationProgress,
+        batchProgress,
         generationError,
         startGeneration,
         refreshStitchPreview,

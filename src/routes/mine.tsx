@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClockIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderOpenIcon, ListPlusIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, SparklesIcon, Trash2Icon, XIcon } from 'lucide-react'
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClockIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderOpenIcon, ListPlusIcon, LoaderCircleIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, SparklesIcon, Trash2Icon, XIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -73,7 +73,7 @@ interface EditState {
 }
 
 function MinePage() {
-  const { addExtraImage, setCustomPrompt, history, startBatchTextGeneration, isGenerating } = useStudio()
+  const { addExtraImage, setCustomPrompt, history, startBatchTextGeneration, isGenerating, batchProgress } = useStudio()
   const [items, setItems] = useState<MineItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -115,7 +115,7 @@ function MinePage() {
     const prompts = pickablePrompts.filter((x) => batchPicked.has(x.name)).map((x) => x.text)
     if (!prompts.length) return toast.info('先点选要生成的提示词')
     void startBatchTextGeneration(prompts, batchPickCopies)
-    toast.success(`已提交 ${Math.min(128, prompts.length * batchPickCopies)} 张，去合成台看进度`)
+    toast.success(`已提交 ${Math.min(1000, prompts.length * batchPickCopies)} 张，进度见页面顶部/底部悬浮栏`)
     setBatchPickMode(false)
     setBatchPicked(new Set())
   }
@@ -422,6 +422,19 @@ function MinePage() {
       />
 
 
+      {batchProgress && (
+        <div className="sticky top-2 z-20 mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-primary/40 bg-card/95 px-3 py-2 shadow-md backdrop-blur">
+          <LoaderCircleIcon className="size-4 animate-spin text-primary" />
+          <span className="text-xs font-medium">批量生成中</span>
+          <span className="text-sm font-semibold text-primary">{batchProgress.done} / {batchProgress.total}</span>
+          <span className="text-xs text-muted-foreground">张</span>
+          {batchProgress.failed > 0 && <span className="text-xs text-destructive">失败 {batchProgress.failed}</span>}
+          <span className="ml-auto h-1.5 w-24 overflow-hidden rounded-full bg-muted">
+            <span className="block h-full rounded-full bg-primary transition-all" style={{ width: `${Math.round(batchProgress.done / Math.max(1, batchProgress.total) * 100)}%` }} />
+          </span>
+        </div>
+      )}
+
       <div className="mt-5 flex items-center gap-2">
         <div className="relative flex-1">
           <SearchIcon className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -466,7 +479,7 @@ function MinePage() {
             <Button size="sm" variant="outline" onClick={() => setBatchPicked(new Set(pickablePrompts.map((x) => x.name)))}>全选（{pickablePrompts.length}）</Button>
             <Button size="sm" disabled={isGenerating || batchPicked.size === 0} onClick={runPickedBatch}>
               <ListPlusIcon className="mr-1 size-3.5" />
-              批量生成 {Math.min(128, batchPicked.size * batchPickCopies)} 张
+              批量生成 {Math.min(1000, batchPicked.size * batchPickCopies)} 张
             </Button>
           </div>
         </div>
