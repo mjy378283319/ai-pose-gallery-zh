@@ -297,6 +297,8 @@ interface StudioContextValue {
   clearHistory: () => void
   migrateHistoryToNas: () => Promise<void>
   startBatchTextGeneration: (lines: string[], copies?: number) => Promise<void>
+  batchJobId: string | null
+  cancelBatch: () => Promise<void>
   updateHistoryTags: (id: string, tags: string[]) => void
   /** 用本地 ComfyUI 识图，从图片自动提取关键词；返回关键词数组 */
   extractKeywords: (imageSrc: string) => Promise<string[]>
@@ -371,6 +373,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [generatingModel, setGeneratingModel] = useState('')
   const [generationProgress, setGenerationProgress] = useState<GenerationProgress | null>(null)
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; failed: number } | null>(null)
+  const [batchJobId, setBatchJobId] = useState<string | null>(null)
   const [generationError, setGenerationError] = useState('')
   const isGeneratingRef = useRef(false)
   const [activeTask, setActiveTask] = useState<ActiveTask | null>(null)
@@ -891,92 +894,100 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     } finally { isGeneratingRef.current = false; setIsGenerating(false) }
   }
 
-  // 批量文生图：每行一个独立提示词，强制用「① 提示词直接生图」t2i 工作流，纯文字无需参考图。
-  // 走 ComfyUI（bridge / 本机 A3000m 均可），预检一次 + 每批 8 并发，结果逐张落 NAS。
+  // 批量文生图：提交到服务端后台队列，关浏览器/换设备都不中断；前端只轮询进度。
   const startBatchTextGeneration = async (lines: string[], copies = 1) => {
     const prompts = lines.map((s) => s.trim()).filter(Boolean)
     if (!idbHydrated || isGeneratingRef.current) return
     if (!prompts.length) { toast.error('请先输入至少一个提示词（每行一个）'); return }
     if (activeTaskRef.current) { toast.error('存在待确认任务，请先恢复或明确停止跟踪'); return }
     const perPrompt = Math.min(32, Math.max(1, Math.trunc(copies) || 1))
-    // 每条提示词展开 perPrompt 份（独立 seed）。总上限 1000，按 BATCH_SIZE=8 分批提交，
-    // 不一次压进 ComfyUI 队列，长时间任务可随时停；上限仅为防止误操作提交海量任务。
-    const MAX_TOTAL = 1000
-    const tasks: Array<{ prompt: string; label: string }> = []
-    for (const p of prompts.slice(0, 512)) {
-      for (let c = 0; c < perPrompt && tasks.length < MAX_TOTAL; c++) {
-        tasks.push({ prompt: p, label: perPrompt > 1 ? `文生图 · ${p.slice(0, 40)} · 第${c + 1}份` : `文生图 · ${p.slice(0, 40)}` })
-      }
-    }
-    const total = tasks.length
-    setBatchProgress({ done: 0, total, failed: 0 })
-    const t2i = COMFYUI_WORKFLOW_TEMPLATES.zimage_int8_t2i
-    const batchConfig: ApiConfig = {
-      ...apiConfig,
-      activeProvider: 'comfyui',
-      comfyuiParams: {
-        ...apiConfig.comfyuiParams,
-        workflowPreset: 'zimage_int8_t2i',
-        workflowJson: JSON.stringify(t2i.workflow),
-        promptNodeId: t2i.defaults.promptNodeId,
-        portraitNodeId: 'none',
-        costumeNodeId: 'none',
-        poseNodeId: 'none',
-        stitchedNodeId: 'none',
-        randomizeSeed: true,
-        // 当前工作流的节点参数覆盖对 t2i 无意义，避免把别的节点值套进来
-        parameterOverrides: undefined,
-      },
-    }
-    const emptyRecipe: RecipeState = { portrait: null, costume: null, pose: null, workflowImages: {}, extraImages: [] }
     isGeneratingRef.current = true
     setIsGenerating(true)
     setGeneratingModel('批量文生图')
     setGenerationError('')
-    setGenerationProgress(null)
-    const controller = new AbortController()
-    trackingRef.current = controller
+    setGenerationProgress({ stage: 'queue', message: '正在提交批量任务到 NAS…' })
     try {
-      const pCfg = batchConfig.providers.comfyui
-      const baseUrl = (pCfg.baseUrl.trim() || PROVIDER_META.comfyui.defaultBaseUrl).replace(/\/+$/, '')
-      const preflight = await prepareComfyGeneration({ config: batchConfig, baseUrl, apiKey: pCfg.apiKey.trim() })
-      controller.signal.throwIfAborted()
-      const BATCH_SIZE = 8
-      let done = 0
-      const failed: string[] = []
-      for (let start = 0; start < total; start += BATCH_SIZE) {
-        controller.signal.throwIfAborted()
-        const end = Math.min(start + BATCH_SIZE, total)
-        const jobs = Array.from({ length: end - start }, (_, offset) => {
-          const index = start + offset
-          const task = tasks[index]
-          return generateCharacterImage({
-            recipe: emptyRecipe, prompt: task.prompt, config: batchConfig, signal: controller.signal, preflight,
-            onProgress: (p) => setGenerationProgress({ ...p, message: `批量文生图 ${index + 1}/${total} · ${p.message}` }),
-          }).then(async (result) => {
-            await completeGeneration(result, { prompt: task.prompt, summary: task.label }, controller.signal, { silent: true })
-            done++
-            setBatchProgress({ done, total, failed: failed.length })
-          }).catch((e) => {
-            failed.push(`${index + 1}: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`)
-            setBatchProgress({ done, total, failed: failed.length })
-          })
-        })
-        await Promise.all(jobs)
-        setGenerationProgress({ stage: 'running', message: `已完成 ${done}/${total} 张`, percent: done / total })
-      }
-      setGenerationProgress({ stage: 'running', message: `批量完成 ${done}/${total} 张`, percent: 1 })
-      toast.success(`批量文生图完成 ${done}/${total} 张，已存到 NAS`)
-      if (failed.length) toast.error(`失败 ${failed.length} 张：${failed.slice(0, 3).join(' / ')}`)
+      const res = await fetch('/api/batch/start', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lines: prompts.slice(0, 512), copies: perPrompt }),
+      })
+      const out = (await res.json()) as { ok?: boolean; jobId?: string; total?: number; error?: string }
+      if (!res.ok || !out.ok || !out.jobId) throw new Error(out.error || '提交批量任务失败')
+      setBatchJobId(out.jobId)
+      setBatchProgress({ done: 0, total: out.total || prompts.length * perPrompt, failed: 0 })
+      toast.success(`已提交 ${out.total} 张到 NAS 后台，可关浏览器；进度在顶部/底部栏`)
     } catch (e) {
-      const msg = e instanceof Error ? e.message : '调用失败'
+      const msg = e instanceof Error ? e.message : '提交失败'
       setGenerationError(msg)
       toast.error(msg.split('\n')[0])
-    } finally {
       isGeneratingRef.current = false
       setIsGenerating(false)
-      setBatchProgress(null)
     }
+  }
+
+  // 服务端批量任务进度轮询：刷新页面后自动恢复仍在运行的任务
+  useEffect(() => {
+    let cancelled = false
+    const bootstrap = async () => {
+      try {
+        const res = await fetch('/api/batch/list', { cache: 'no-store' })
+        if (!res.ok || cancelled) return
+        const out = (await res.json()) as { items?: Array<{ id: string; status: string; done: number; total: number; failed: number }> }
+        const active = out.items?.find((x) => x.status === 'running' || x.status === 'pending')
+        if (active && !cancelled) {
+          setBatchJobId(active.id)
+          setBatchProgress({ done: active.done, total: active.total, failed: active.failed })
+          setIsGenerating(true)
+          setGeneratingModel('批量文生图')
+        }
+      } catch {}
+    }
+    void bootstrap()
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => {
+    if (!batchJobId) return
+    let cancelled = false
+    let notified = false
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/batch/status?job=${encodeURIComponent(batchJobId)}`, { cache: 'no-store' })
+        if (!res.ok) return
+        const out = (await res.json()) as { status: string; done: number; total: number; failed: number; error?: string }
+        if (cancelled) return
+        setBatchProgress({ done: out.done, total: out.total, failed: out.failed })
+        setGenerationProgress({ stage: 'running', message: `批量 ${out.done}/${out.total} 张`, percent: out.total ? out.done / out.total : 0 })
+        if (['done', 'failed', 'cancelled'].includes(out.status)) {
+          isGeneratingRef.current = false
+          setIsGenerating(false)
+          setBatchJobId(null)
+          setBatchProgress(null)
+          if (!notified) {
+            notified = true
+            if (out.status === 'cancelled') toast.info('批量任务已停止')
+            else toast.success(`批量完成 ${out.done}/${out.total} 张，结果已存 NAS`)
+          }
+          return
+        }
+      } catch {}
+      if (!cancelled) setTimeout(() => void poll(), 2000)
+    }
+    void poll()
+    return () => { cancelled = true }
+  }, [batchJobId])
+
+  const cancelBatch = async () => {
+    if (!batchJobId) return
+    try {
+      const res = await fetch('/api/batch/cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: batchJobId }),
+      })
+      const out = (await res.json()) as { ok?: boolean; message?: string; error?: string }
+      if (res.ok && out.ok) toast.info(out.message || '已请求停止')
+      else toast.error(out.error || '停止失败')
+    } catch { toast.error('停止请求失败') }
   }
 
   return (
@@ -1030,6 +1041,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         clearHistory,
         migrateHistoryToNas,
         startBatchTextGeneration,
+        batchJobId,
+        cancelBatch,
         updateHistoryTags,
         extractKeywords,
       }}

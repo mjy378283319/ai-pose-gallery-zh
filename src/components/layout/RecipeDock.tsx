@@ -11,7 +11,7 @@ import { useStudio } from '@/store/studioStore'
 
 export function RecipeDock() {
   const { pathname } = useLocation()
-  const { recipe, apiConfig, isGenerating, batchProgress, setPortrait, setCostume, setPose, toggleRecipePoseDepth, clearRecipe, randomizeRecipe, startGeneration, updateApiConfig } = useStudio()
+  const { recipe, apiConfig, isGenerating, batchProgress, cancelBatch, setPortrait, setCostume, setPose, toggleRecipePoseDepth, clearRecipe, randomizeRecipe, startGeneration, updateApiConfig } = useStudio()
   const qc = useQueryClient()
   const extraCount = (recipe.extraImages || []).length
   const workflowImages = apiConfig.activeProvider === 'comfyui' && recipe.workflowImagesIdentity === workflowIdentity(apiConfig.comfyuiParams.workflowJson) ? Object.values(recipe.workflowImages || {}) : []
@@ -156,16 +156,21 @@ export function RecipeDock() {
             随机
           </Button>
           {batchProgress ? (
-            <div className="flex items-center gap-2 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1" title="批量文生图进度">
+            <button
+              type="button"
+              onClick={() => void cancelBatch()}
+              className="flex items-center gap-2 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1 hover:bg-destructive/10"
+              title="批量任务在 NAS 后台运行，可关浏览器；点此停止"
+            >
               <LoaderCircleIcon className="size-3.5 animate-spin text-primary" />
-              <span className="text-[11px] text-muted-foreground">批量</span>
+              <span className="text-[11px] text-muted-foreground">批量（点停止）</span>
               <span className="text-sm font-semibold tabular-nums text-primary">{batchProgress.done}</span>
               <span className="text-[11px] text-muted-foreground">/ {batchProgress.total}</span>
               <span className="h-1.5 w-14 overflow-hidden rounded-full bg-muted">
                 <span className="block h-full rounded-full bg-primary transition-all" style={{ width: `${Math.round(batchProgress.done / Math.max(1, batchProgress.total) * 100)}%` }} />
               </span>
               {batchProgress.failed > 0 && <span className="text-[11px] text-destructive">失败 {batchProgress.failed}</span>}
-            </div>
+            </button>
           ) : (
             <>
               <div className="flex items-center gap-0.5 rounded-lg border bg-background/60 p-0.5" title="生成数量">

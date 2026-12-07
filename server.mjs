@@ -286,6 +286,56 @@ async function handleBridgeComfy(req, res, targetPath) {
   wait()
 }
 
+/** 服务端内部调用 ComfyUI（走当前通道：本机 A3000m / B 房 bridge / 直连），返回 {status, headers, body}。
+ *  供后台批量任务使用：不依赖浏览器、不需要 req/res。 */
+function comfyRequest(method, targetPath, bodyObj, timeoutMs = 180000) {
+  const cfg = currentComfy()
+  const payload = bodyObj === undefined ? null : Buffer.from(JSON.stringify(bodyObj))
+  const headers = { 'content-type': 'application/json', accept: 'application/json' }
+  if (payload) headers['content-length'] = payload.length
+  if (cfg.auth) headers.authorization = cfg.auth
+
+  // bridge 通道：入队 → 等 agent 回传
+  if (comfyTarget !== 'local' && BRIDGE_ENABLED) {
+    const id = `b${Date.now().toString(36)}${(bridgeSeq++).toString(36)}`
+    bridgeTasks.set(id, { method, path: targetPath, headers, body: payload, status: 'pending', result: null, createdAt: Date.now() })
+    return new Promise((resolve) => {
+      const deadline = Date.now() + Math.min(timeoutMs, BRIDGE_TIMEOUT_MS)
+      const wait = () => {
+        const t = bridgeTasks.get(id)
+        if (t?.status === 'done' && t.result) {
+          bridgeTasks.delete(id)
+          return resolve({ status: t.result.status, headers: t.result.headers || {}, body: t.result.body || Buffer.alloc(0) })
+        }
+        if (Date.now() > deadline) {
+          bridgeTasks.delete(id)
+          return resolve({ status: 503, headers: {}, body: Buffer.from('{"error":"bridge timeout"}') })
+        }
+        setTimeout(wait, 300)
+      }
+      wait()
+    })
+  }
+
+  // 本机 / 直连
+  return new Promise((resolve) => {
+    const h = { ...headers, host: cfg.url.host }
+    const upReq = cfg.http.request({
+      protocol: cfg.url.protocol, hostname: cfg.url.hostname,
+      port: cfg.url.port || (cfg.url.protocol === 'https:' ? 443 : 80),
+      method, path: targetPath, headers: h,
+    }, (upRes) => {
+      const chunks = []
+      upRes.on('data', (c) => chunks.push(c))
+      upRes.on('end', () => resolve({ status: upRes.statusCode || 502, headers: upRes.headers || {}, body: Buffer.concat(chunks) }))
+    })
+    upReq.setTimeout(timeoutMs, () => upReq.destroy(new Error('timeout')))
+    upReq.on('error', () => resolve({ status: 502, headers: {}, body: Buffer.from('{"error":"ComfyUI unreachable"}') }))
+    if (payload) upReq.write(payload)
+    upReq.end()
+  })
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -1037,6 +1087,220 @@ async function handleUserdataCaption(req, res) {
   })
 }
 
+/* ── 服务端批量文生图任务：提交后关浏览器也继续执行 ──
+ *  - POST /api/batch/start   { lines:[提示词], copies:N } → { jobId }
+ *  - GET  /api/batch/status?job=<id> → 进度 { status, done, total, failed, ... }
+ *  - GET  /api/batch/list → 最近任务
+ *  - POST /api/batch/cancel { jobId } → 请求停止
+ * 任务状态与结果写 USERDATA_DIR/batch-jobs/；容器重启后未完成任务标记 interrupted，
+ * 已提交到 ComfyUI 队列的任务仍会由 ComfyUI 自行跑完（可通过生成历史核对）。
+ */
+const BATCH_JOBS_DIR = () => path.join(USERDATA_DIR, 'batch-jobs')
+const BATCH_JOB = (id) => path.join(BATCH_JOBS_DIR(), `${id}.json`)
+const BATCH_INDEX = () => path.join(BATCH_JOBS_DIR(), 'index.json')
+const BATCH_MAX_TOTAL = 1000
+let batchRunning = null // { jobId, cancelled:boolean }
+
+function safeBatchId(raw) {
+  return typeof raw === 'string' && /^[a-z0-9-]{6,64}$/i.test(raw) ? raw : null
+}
+async function readBatchIndex() {
+  try {
+    const p = JSON.parse(await fs.promises.readFile(BATCH_INDEX(), 'utf8'))
+    return Array.isArray(p) ? p : []
+  } catch { return [] }
+}
+async function writeBatchIndex(items) {
+  await fs.promises.mkdir(BATCH_JOBS_DIR(), { recursive: true })
+  await fs.promises.writeFile(BATCH_INDEX(), JSON.stringify(items.slice(0, 100), null, 2) + '\n', 'utf8')
+}
+async function saveBatchJob(job) {
+  await fs.promises.mkdir(BATCH_JOBS_DIR(), { recursive: true })
+  await fs.promises.writeFile(BATCH_JOB(job.id), JSON.stringify(job, null, 2) + '\n', 'utf8')
+  const items = await readBatchIndex()
+  const idx = items.findIndex((x) => x.id === job.id)
+  const brief = {
+    id: job.id, createdAt: job.createdAt, status: job.status,
+    done: job.done, total: job.total, failed: job.failed, copies: job.copies,
+  }
+  if (idx >= 0) items[idx] = brief
+  else items.unshift(brief)
+  await writeBatchIndex(items)
+}
+async function loadBatchJob(id) {
+  try { return JSON.parse(await fs.promises.readFile(BATCH_JOB(id), 'utf8')) } catch { return null }
+}
+
+// 服务端内置 t2i 工作流（与 src/workflows/z_image_int8_t2i.api.json 一致，纯文字无需参考图）
+const BATCH_T2I_WORKFLOW = {
+  '1': { class_type: 'UNETLoader', inputs: { unet_name: 'z_image_turbo_int8_convrot.safetensors', weight_dtype: 'default' } },
+  '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen_3_4b_fp8_mixed.safetensors', type: 'lumina2', device: 'default' } },
+  '8': { class_type: 'VAELoader', inputs: { vae_name: 'ae.safetensors' } },
+  '50': { class_type: 'EmptyLatentImage', inputs: { width: 832, height: 1216, batch_size: 1 } },
+  '3': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+  '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+  '6': { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['1', 0], shift: 3.0 } },
+  '30': { class_type: 'KSampler', inputs: { model: ['6', 0], seed: 0, steps: 8, cfg: 1.0, sampler_name: 'res_multistep', scheduler: 'simple', denoise: 1.0, positive: ['3', 0], negative: ['4', 0], latent_image: ['50', 0] } },
+  '7': { class_type: 'VAEDecode', inputs: { samples: ['30', 0], vae: ['8', 0] } },
+  '31': { class_type: 'SaveImage', inputs: { images: ['7', 0], filename_prefix: 'batch-t2i' } },
+}
+
+function batchWorkflow(prompt) {
+  const wf = JSON.parse(JSON.stringify(BATCH_T2I_WORKFLOW))
+  wf['3'].inputs.text = prompt
+  wf['30'].inputs.seed = Math.floor(Math.random() * 90000000000000) + 1000000
+  return wf
+}
+
+/** 提交单张并等待出图；返回 Buffer 或抛错。轮询 /history，超时 10 分钟。 */
+async function batchGenerateOne(prompt, jobId, index, cancelled) {
+  const wf = batchWorkflow(prompt)
+  const submit = await comfyRequest('POST', '/prompt', { prompt: wf, client_id: `batch_${jobId}_${index}` })
+  if (submit.status !== 200) throw new Error(`提交失败 HTTP ${submit.status}`)
+  let submitJson
+  try { submitJson = JSON.parse(submit.body.toString('utf8')) } catch { throw new Error('提交返回无效 JSON') }
+  const promptId = submitJson?.prompt_id
+  if (!promptId) throw new Error(submitJson?.error?.message || '未返回 prompt_id')
+
+  const deadline = Date.now() + 10 * 60 * 1000
+  while (Date.now() < deadline) {
+    if (cancelled()) throw new Error('已取消')
+    await new Promise((r) => setTimeout(r, 1500))
+    const hr = await comfyRequest('GET', `/history/${encodeURIComponent(promptId)}`)
+    if (hr.status !== 200) continue
+    let hist
+    try { hist = JSON.parse(hr.body.toString('utf8')) } catch { continue }
+    const entry = hist?.[promptId]
+    if (entry?.status?.status_str === 'error') throw new Error('ComfyUI 执行失败')
+    let outImg = null
+    for (const nodeOut of Object.values(entry?.outputs || {})) {
+      for (const im of nodeOut?.images || []) {
+        if (im?.filename && (!outImg || (im.type === 'output' && outImg.type !== 'output'))) outImg = im
+      }
+    }
+    if (!outImg) continue
+    const qs = new URLSearchParams({ filename: outImg.filename, subfolder: outImg.subfolder || '', type: outImg.type || 'output' })
+    const vr = await comfyRequest('GET', `/view?${qs.toString()}`)
+    if (vr.status !== 200) throw new Error(`下载图片失败 HTTP ${vr.status}`)
+    return vr.body
+  }
+  throw new Error('等待出图超时（10 分钟）')
+}
+
+/** 落盘批量结果到生成图库，复用 generated 索引 */
+async function saveBatchResult(buf, prompt, jobId, index) {
+  const d = new Date()
+  const p2 = (n) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`
+  let ext = 'png'
+  if (buf[0] === 0xff && buf[1] === 0xd8) ext = 'jpg'
+  else if (buf.subarray(8, 12).toString() === 'WEBP') ext = 'webp'
+  const name = `${stamp}-${crypto.randomBytes(4).toString('hex')}.${ext}`
+  await fs.promises.mkdir(GENERATED_DIR(), { recursive: true })
+  await fs.promises.writeFile(path.join(GENERATED_DIR(), name), buf)
+  const items = await readGeneratedIndex()
+  items.unshift({
+    name, url: `/userdata/generated/img/${encodeURIComponent(name)}`,
+    createdAt: d.getTime(), prompt: prompt.slice(0, 20000), model: 'Z-Image INT8 · 批量',
+    provider: 'comfyui', recipeSummary: `批量任务 ${jobId} · 第${index + 1}张`, tags: [], size: buf.length,
+  })
+  await writeGeneratedIndex(items.slice(0, 5000))
+}
+
+async function runBatchJob(job) {
+  job.status = 'running'
+  job.startedAt = Date.now()
+  await saveBatchJob(job)
+  const ctrl = batchRunning
+  const cancelled = () => Boolean(ctrl?.cancelled)
+  const BATCH_SIZE = 4 // 服务端批量保守并发，避免打爆 bridge / 4060 8G 显存
+  let done = 0
+  let failed = 0
+  try {
+    for (let start = 0; start < job.tasks.length; start += BATCH_SIZE) {
+      if (cancelled()) break
+      const chunk = job.tasks.slice(start, start + BATCH_SIZE)
+      await Promise.all(chunk.map(async (task, offset) => {
+        if (cancelled()) return
+        const index = start + offset
+        try {
+          const buf = await batchGenerateOne(task.prompt, job.id, index, cancelled)
+          await saveBatchResult(buf, task.prompt, job.id, index)
+          task.status = 'done'
+          done++
+        } catch (e) {
+          task.status = 'failed'
+          task.error = e instanceof Error ? e.message.split('\n')[0] : String(e)
+          failed++
+        }
+        job.done = done
+        job.failed = failed
+        await saveBatchJob(job)
+      }))
+    }
+    job.status = cancelled() ? 'cancelled' : (failed && done === 0 ? 'failed' : 'done')
+  } catch (e) {
+    job.status = 'failed'
+    job.error = e instanceof Error ? e.message : String(e)
+  } finally {
+    job.finishedAt = Date.now()
+    await saveBatchJob(job)
+    if (batchRunning?.jobId === job.id) batchRunning = null
+  }
+}
+
+async function handleBatchStart(req, res) {
+  let raw
+  try { raw = await readBody(req, 2 * 1024 * 1024) } catch { return json(res, 413, 'body too large') }
+  let body
+  try { body = JSON.parse(raw.toString('utf8')) } catch { return json(res, 400, 'invalid json') }
+  const lines = Array.isArray(body?.lines) ? body.lines.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []
+  const copies = Math.min(32, Math.max(1, Math.trunc(body?.copies) || 1))
+  if (!lines.length) return json(res, 400, '请提供至少一个提示词')
+  const tasks = []
+  for (const p of lines.slice(0, 512)) {
+    for (let c = 0; c < copies && tasks.length < BATCH_MAX_TOTAL; c++) tasks.push({ prompt: p, status: 'pending' })
+  }
+  if (batchRunning && !['done', 'failed', 'cancelled'].includes((await loadBatchJob(batchRunning.jobId))?.status || 'done')) {
+    return json(res, 409, '已有批量任务在运行，请等完成或先取消')
+  }
+  const id = `b${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`
+  const job = { id, createdAt: Date.now(), status: 'pending', total: tasks.length, done: 0, failed: 0, copies, tasks }
+  await saveBatchJob(job)
+  batchRunning = { jobId: id, cancelled: false }
+  void runBatchJob(job).catch((e) => console.error('[batch]', e))
+  return sendJson(res, 200, { ok: true, jobId: id, total: tasks.length })
+}
+
+async function handleBatchStatus(req, res, url) {
+  const id = safeBatchId(url.searchParams.get('job'))
+  if (!id) return json(res, 400, 'invalid job id')
+  const job = await loadBatchJob(id)
+  if (!job) return json(res, 404, 'job not found')
+  return sendJson(res, 200, {
+    ok: true, id, status: job.status, total: job.total, done: job.done, failed: job.failed,
+    createdAt: job.createdAt, startedAt: job.startedAt, finishedAt: job.finishedAt,
+    copies: job.copies, error: job.error || '',
+  })
+}
+
+async function handleBatchList(res) {
+  const items = await readBatchIndex()
+  return sendJson(res, 200, { ok: true, items })
+}
+
+async function handleBatchCancel(req, res) {
+  let raw
+  try { raw = await readBody(req, 4096) } catch { return json(res, 400, 'invalid body') }
+  let body
+  try { body = JSON.parse(raw.toString('utf8')) } catch { return json(res, 400, 'invalid json') }
+  const id = safeBatchId(body?.jobId)
+  if (!id) return json(res, 400, 'invalid job id')
+  if (batchRunning?.jobId !== id) return json(res, 409, '该任务不在运行')
+  batchRunning.cancelled = true
+  return sendJson(res, 200, { ok: true, message: '已请求停止，当前张完成后退出' })
+}
+
 /* ── 生成图库：落盘 NAS（USERDATA_DIR/generated），浏览器只留 URL ──
  *  - POST /userdata/generated/save  { data(base64 dataURL), meta{prompt,model,tags,recipeSummary,createdAt,provider} }
  *  - GET  /userdata/generated/list  → { items:[{name,url,prompt,model,tags,...}] }
@@ -1306,7 +1570,7 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, { enabled: true, pending, queued: bridgeTasks.size })
   }
   // 数据/代理接口需要登录；静态资源(index.html/assets/img 等)放行以便登录页渲染
-  const isDataApi = p === '/api/proxy' || p === '/api/comfy/target' || p.startsWith('/comfy') || p.startsWith('/userdata')
+  const isDataApi = p === '/api/proxy' || p === '/api/comfy/target' || p.startsWith('/api/batch') || p.startsWith('/comfy') || p.startsWith('/userdata')
   if (isDataApi && !isAuthed(req)) return sendUnauthorized(res)
   if (p === '/api/proxy') return void handleApiProxy(req, res)
   if (p === '/api/comfy/target') {
@@ -1320,6 +1584,22 @@ const server = http.createServer((req, res) => {
     }
     if (req.method === 'POST') return void handleComfyTargetSet(req, res)
     return json(res, 405, 'Method Not Allowed')
+  }
+  if (p === '/api/batch/start') {
+    if (req.method !== 'POST') return json(res, 405, 'Method Not Allowed')
+    return void handleBatchStart(req, res)
+  }
+  if (p === '/api/batch/status') {
+    if (req.method !== 'GET') return json(res, 405, 'Method Not Allowed')
+    return void handleBatchStatus(req, res, url)
+  }
+  if (p === '/api/batch/list') {
+    if (req.method !== 'GET') return json(res, 405, 'Method Not Allowed')
+    return void handleBatchList(res)
+  }
+  if (p === '/api/batch/cancel') {
+    if (req.method !== 'POST') return json(res, 405, 'Method Not Allowed')
+    return void handleBatchCancel(req, res)
   }
   if (p === '/comfy' || p.startsWith('/comfy/')) {
     const rest = p.replace(/^\/comfy/, '') || '/'
