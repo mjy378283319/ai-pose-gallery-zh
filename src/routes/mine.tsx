@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClockIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderOpenIcon, ListPlusIcon, LoaderCircleIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, SparklesIcon, Trash2Icon, XIcon } from 'lucide-react'
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClockIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderOpenIcon, ListPlusIcon, LoaderCircleIcon, PencilIcon, PersonStandingIcon, PlusIcon, RefreshCwIcon, SearchIcon, ShirtIcon, SparklesIcon, Trash2Icon, UserRoundIcon, XIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/lib/notifications'
+import { uploadedReferences } from '@/lib/recipeImages'
 import { useStudio } from '@/store/studioStore'
 
 export const Route = createFileRoute('/mine')({
@@ -98,7 +99,7 @@ interface EditState {
 }
 
 function MinePage() {
-  const { addExtraImage, setCustomPrompt, history, startBatchTextGeneration, isGenerating, batchProgress } = useStudio()
+  const { addExtraImage, setCustomPrompt, setPortrait, setCostume, setPose, history, startBatchTextGeneration, isGenerating, batchProgress } = useStudio()
   const [items, setItems] = useState<MineItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -413,6 +414,19 @@ function MinePage() {
     toast.success('文字已填入合成台提示词')
   }
 
+  // 把自己的图片一键设为三栏主槽位（头像/服装/姿势），无需每次重新上传
+  const setAsSlot = (item: MineItem, slot: 'portrait' | 'costume' | 'pose') => {
+    const url = item.url
+    if (!url) return toast.info('这条素材没有图片')
+    const name = item.caption || item.label || item.name.replace(/\.[^.]+$/, '')
+    const items = uploadedReferences(name, url, 0, 0, item.size)
+    if (slot === 'portrait') setPortrait(items.portrait)
+    if (slot === 'costume') setCostume(items.costume)
+    if (slot === 'pose') setPose(items.pose)
+    const label = slot === 'portrait' ? '头像' : slot === 'costume' ? '服装' : '姿势'
+    toast.success(`已设为「${label}」参考图，去合成台即可使用`)
+  }
+
   const copyText = async (item: MineItem) => {
     if (!item.caption) return toast.info('这条素材没有文字')
     await navigator.clipboard.writeText(item.caption)
@@ -592,6 +606,19 @@ function MinePage() {
                       <Button size="sm" className="flex-1 px-2" onClick={() => isText ? useText(item) : add(item)}>
                         {isText ? <><FileTextIcon className="size-3.5" />提示词</> : added.has(item.name) ? <><CheckIcon className="size-3.5" />已加</> : <><PlusIcon className="size-3.5" />加入配方</>}
                       </Button>
+                    )}
+                    {(hasImg || isText) && (
+                      <>
+                        <Button size="sm" variant="outline" className="px-2" title="设为头像参考图（三栏主槽位）" onClick={() => setAsSlot(item, 'portrait')}>
+                          <UserRoundIcon className="size-3.5" />
+                        </Button>
+                        <Button size="sm" variant="outline" className="px-2" title="设为服装参考图（三栏主槽位）" onClick={() => setAsSlot(item, 'costume')}>
+                          <ShirtIcon className="size-3.5" />
+                        </Button>
+                        <Button size="sm" variant="outline" className="px-2" title="设为姿势参考图（三栏主槽位）" onClick={() => setAsSlot(item, 'pose')}>
+                          <PersonStandingIcon className="size-3.5" />
+                        </Button>
+                      </>
                     )}
                     <Button size="sm" variant="outline" className="px-2" title="编辑标题/文字/图片" onClick={() => openEdit(item)}>
                       <PencilIcon className="size-3.5" />
